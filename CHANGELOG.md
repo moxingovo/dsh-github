@@ -4,6 +4,28 @@
 GitHub Release 正文。因此**顶部那一节的标题必须正好等于 `package.json` 的 version**
 (例如 `## 0.1.4`),并且这一节要自带完整叙述 —— 正文会一直取到下一个 `## ` 为止。
 
+## 0.2.0
+
+(2026-12-03) **补齐代码搜索、目录列表与 Issue 评论读取，并修复反代路径前缀与限流透出**。
+
+### 新增与优化
+
+- **`github_search` 支持 `kind="code"` 代码搜索**：补齐此前文档提及但未实现的 `/search/code` 接口（配置 `GITHUB_TOKEN` 后可用），并返回代码片段摘要（`text-match`）。
+- **`github_get` 支持 `kind="dir"` 目录列表，并修复读目录误报 `GITHUB_FILE_TOO_LARGE`**：当 GitHub `contents` 接口返回目录数组时，不再因缺少 `content` 字段而误抛「文件超过 1MB」；显式 `kind="dir"`（`path` 可选，默认仓库根目录）或 `kind="file"` 指向目录时均返回规范目录清单。
+- **`github_get` 支持 `kind="issue_comments"`**：分页读取 Issue/PR 讨论评论（支持 `page` / `perPage`，默认每页 20 条，单次输出上限 60000 字符）。
+- **兼容带路径前缀的 `baseUrl` 反代**：用 `buildApiUrl()` 替代 `new URL(path, baseUrl)`，不再截断 `https://proxy.example/https://api.github.com` 这类反向代理前缀。
+- **403 限流头透出**：HTTP 403 错误消息中自动附带 `x-ratelimit-remaining` 与 `x-ratelimit-reset` 重置时间，便于区分速率耗尽与权限不足。
+
+### 文档与技能
+
+- **技能精简为 1 份**：将 `plugin-web-github` 中必要的凭据、TLS 中间层排查与完整错误码表精炼合并进 `skills/plugin-tool-github/SKILL.md`，移除冗余的 `skills/plugin-web-github/`，并补全 `code`、`dir`、`issue_comments` 说明。
+- README（中英）同步更新工具说明、单技能说明与测试计数（8 → 10）。
+
+### 验证
+
+- `npm test`：10 项离线测试全过（新增代码搜索/目录/评论映射、参数校验、反代前缀与 403 限流头测试）。
+- `npm run typecheck` 与 `npm run build` 通过。
+
 ## 0.1.6
 
 (2026-10-15) **TLS 中间层不再伪装成 `fetch failed`**:新增错误码 `GITHUB_TLS_UNTRUSTED`。

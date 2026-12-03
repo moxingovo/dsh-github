@@ -3,9 +3,9 @@ import { Context } from '@deepseek-ai/cordis'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { GithubApiProvider, mapFileData, mapIssueData, mapRepoData, mapSearchData } from '../src/provider.ts'
+import { GithubApiProvider, buildApiUrl, mapContentData, mapFileData, mapIssueCommentsData, mapIssueData, mapRepoData, mapSearchData } from '../src/provider.ts'
 import { GithubError } from '../src/types.ts'
-import { formatFileOutput, formatIssueOutput, formatRepoOutput, formatSearchOutput, githubFileOutput, parseGetArgs, parseSearchArgs } from '../src/tools.ts'
+import { formatDirOutput, formatFileOutput, formatIssueCommentsOutput, formatIssueOutput, formatRepoOutput, formatSearchOutput, githubFileOutput, parseGetArgs, parseSearchArgs } from '../src/tools.ts'
 import * as plugin from '../src/index.ts'
 
 function jsonResponse(body: unknown, init: ResponseInit = {}): Response {
@@ -37,6 +37,37 @@ describe('mappers', () => {
     expect(mapFileData({ path: 'src/页 面.ts', size: 2, content: Buffer.from('hi').toString('base64') }, 'a', 'b', 'feature/测试 ^x').htmlUrl).toBe('https://github.com/a/b/blob/feature%2F%E6%B5%8B%E8%AF%95%20%5Ex/src/%E9%A1%B5%20%E9%9D%A2.ts')
     expect(() => mapFileData({ path: 'big.bin', size: 2000000 }, 'a', 'b')).toThrow(GithubError)
   })
+
+  it('maps code search, directory listings, and issue comments', () => {
+    const code = mapSearchData({
+      total_count: 1,
+      items: [{
+        path: 'src/index.ts',
+        html_url: 'https://github.com/a/b/blob/main/src/index.ts',
+        repository: { full_name: 'a/b', owner: { login: 'a' }, description: 'repo desc' },
+        text_matches: [{ fragment: 'export const ok = true' }],
+      }],
+    }, 'code', 1, 10)
+    expect(code.items[0]).toMatchObject({ kind: 'code', title: 'a/b:src/index.ts', author: 'a' })
+    expect(code.items[0]?.description).toContain('export const ok = true')
+
+    const dir = mapContentData([
+      { name: 'src', path: 'src', type: 'dir', size: 0, html_url: 'https://github.com/a/b/tree/main/src' },
+      { name: 'README.md', path: 'README.md', type: 'file', size: 12, html_url: 'https://github.com/a/b/blob/main/README.md' },
+    ], 'a', 'b', '', 'main')
+    expect(dir.entryType).toBe('dir')
+    if (dir.entryType === 'dir') {
+      expect(dir.entries).toHaveLength(2)
+      expect(formatDirOutput(dir)).toContain('[dir] src')
+    }
+
+    const comments = mapIssueCommentsData([
+      { id: 1, user: { login: 'alice' }, body: 'LGTM', html_url: 'https://github.com/a/b/issues/1#issuecomment-1', created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z', reactions: { total_count: 3 } },
+    ], 'a', 'b', 1, 1, 20)
+    expect(comments.items).toHaveLength(1)
+    expect(formatIssueCommentsOutput(comments)).toContain('alice')
+    expect(formatIssueCommentsOutput(comments)).toContain('LGTM')
+  })
 })
 
 describe('argument parsing and formatting', () => {
@@ -52,6 +83,9 @@ describe('argument parsing and formatting', () => {
     expect(() => parseGetArgs({ kind: 'file', owner: 'a', repo: 'b' })).toThrow()
     expect(() => parseGetArgs({ kind: 'gist', owner: 'a', repo: 'b' })).toThrow()
     expect(() => parseGetArgs({ kind: 'repo', owner: 'a b', repo: 'c' })).toThrow()
+    expect(parseGetArgs({ kind: 'dir', owner: 'a', repo: 'b' })).toEqual({ kind: 'dir', owner: 'a', repo: 'b', path: '' })
+    expect(parseGetArgs({ kind: 'issue_comments', owner: 'a', repo: 'b', number: 5 })).toEqual({ kind: 'issue_comments', owner: 'a', repo: 'b', number: 5, page: 1, perPage: 20 })
+    expect(parseSearchArgs({ query: 'foo', kind: 'code' }, 30)).toEqual({ query: 'foo', kind: 'code', page: 1, perPage: 10 })
   })
 
   it('formats search, repo, issue, and file outputs', () => {
@@ -95,6 +129,20 @@ describe('provider request handling', () => {
     }))
     await expect(new GithubApiProvider().repo({ owner: 'a', repo: 'b' })).rejects.toMatchObject({ code: 'GITHUB_REQUEST_FAILED' })
     vi.restoreAllMocks()
+  })
+
+  it('preserves baseUrl path prefixes and surfaces 403 rate-limit headers', async () => {
+    expect(buildApiUrl('https://gh-proxy.com/https://api.github.com/', '/repos/a/b', { ref: 'main' }).toString())
+      .toBe('https://gh-proxy.com/https://api.github.com/repos/a/b?ref=main')
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({ message: 'API rate limit exceeded' }), {
+      status: 403,
+      headers: {
+        'content-type': 'application/json',
+        'x-ratelimit-remaining': '0',
+        'x-ratelimit-reset': '1700000000',
+      },
+    }))
+    await expect(new GithubApiProvider().repo({ owner: 'a', repo: 'b' })).rejects.toThrow(/rate-limit remaining=0/)
   })
 })
 

@@ -5,10 +5,11 @@
 为 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 打造的 **GitHub 检索插件**。
 安装后 Agent 获得两个工具：
 
-- `github_search` —— 用 GitHub 原生搜索语法查找仓库与 issue/PR（例如
+- `github_search` —— 用 GitHub 原生搜索语法查找仓库、issue/PR 与代码（`code` 需配置 token，例如
   `repo:vercel/next.js is:issue`、`agent harness language:typescript`）。
-- `github_get` —— 完整读取一项资源：仓库元数据、issue 或拉取请求正文、或文件解码内容
-  （可指定分支/标签）。
+- `github_get` —— 完整读取一项资源：仓库元数据（`repo`）、issue 或拉取请求正文（`issue`）、
+  issue/PR 评论分页（`issue_comments`）、目录列表（`dir`）或文件解码内容（`file`，可指定分支/标签；
+  若路径是目录会自动返回目录列表）。
 
 默认匿名可用（每 IP 每小时 60 次）。配置只读 fine-grained token 后解锁代码搜索并提升到每小时
 5000 次。只读设计：插件不会创建 issue、发评论或写代码。
@@ -76,9 +77,9 @@ GITHUB_TOKEN=github_pat_...
 
 ## 工具与错误码
 
-`github_search` 参数：`query`（必填）、`kind`（默认 `repositories`，或 `issues` —— 含拉取请求）、
-`page`、`perPage`（≤ 30）。`github_get` 参数：`kind`（`repo` | `issue` | `file`）、`owner`、
-`repo`，issue 另需 `number`，file 另需 `path`（可带 `ref`）。文件路径逐段百分号编码，含空格、
+`github_search` 参数：`query`（必填）、`kind`（默认 `repositories`，或 `issues` —— 含拉取请求，或 `code` —— 代码搜索需 token）、
+`page`、`perPage`（≤ 30）。`github_get` 参数：`kind`（`repo` | `issue` | `issue_comments` | `file` | `dir`）、`owner`、
+`repo`，`issue`/`issue_comments` 另需 `number`（评论可选 `page`/`perPage`），`file` 需 `path`（`dir` 的 `path` 可选，默认根目录，均可带 `ref`）。文件路径逐段百分号编码，含空格、
 中文、`#`、`?` 的文件名都能读；带 `ref` 时返回的 `htmlUrl` 指向该版本而不是 HEAD。
 
 工具以结构化错误失败并携带下列代码：
@@ -100,11 +101,9 @@ GITHUB_TOKEN=github_pat_...
 
 ## 技能
 
-`skills/` 下附带两份技能：
+`skills/` 下附带一份合并精简后的技能：
 
-- `plugin-tool-github` —— 工具用法：参数、搜索语法、错误分流、回退方案。
-- `plugin-web-github` —— 宿主侧提供方：配置键、`GITHUB_TOKEN` 凭据、速率限制、1MB 边界、
-  TLS 中间层注意事项、完整错误码表。
+- `plugin-tool-github` —— 统一涵盖工具用法（参数、搜索语法、错误分流、回退方案）与宿主排查（`GITHUB_TOKEN` 凭据、速率限制、1MB 边界、TLS 中间层注意事项与完整错误码表）。
 
 **DeepSeek Harness 不会自动加载插件包内的技能。** 把它们复制到用户技能根目录，或在 preset 的
 `skill-filesystem` 里指向已安装的包：
@@ -138,7 +137,7 @@ cp -r node_modules/dsh-plugin-github/skills/* ~/.dsh/skills/
 
 ```sh
 npm ci
-npm test          # 8 项，完全离线（HTTP 全部 mock）
+npm test          # 10 项，完全离线（HTTP 全部 mock）
 npm run typecheck # 针对已发布的 DeepSeek Harness 包执行
 npm run build
 ```

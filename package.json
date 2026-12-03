@@ -1,7 +1,7 @@
 {
   "name": "dsh-plugin-github",
-  "version": "0.1.6",
-  "description": "DeepSeek Harness plugin: GitHub repository/issue search, repo and issue details, and file reading tools (github_search / github_get). Anonymous by default; an optional read-only fine-grained token unlocks code search and raises the rate limit.",
+  "version": "0.2.0",
+  "description": "DeepSeek Harness plugin: GitHub repository/issue/code search, repo/issue/comment details, directory listings, and file reading tools (github_search / github_get). Anonymous by default; an optional read-only fine-grained token unlocks code search and raises the rate limit.",
   "keywords": [
     "deepseek-harness",
     "dsh-plugin",

@@ -5,10 +5,10 @@
 A **GitHub retrieval plugin** for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness).
 After install the agent gains two tools:
 
-- `github_search` — find repositories and issues/PRs with native GitHub search syntax
+- `github_search` — find repositories, issues/PRs, and code (`code` requires a token) with native GitHub search syntax
   (e.g. `repo:vercel/next.js is:issue`, `agent harness language:typescript`).
-- `github_get` — read one resource in full: repository metadata, an issue or pull-request body, or a
-  decoded file (optionally at a specific branch or tag).
+- `github_get` — read one resource in full: repository metadata (`repo`), an issue or pull-request body (`issue`),
+  paginated issue/PR comments (`issue_comments`), directory listings (`dir`), or a decoded file (`file`, optionally at a specific branch or tag; auto-lists when a path is a directory).
 
 Anonymous by default (60 requests per hour per IP). Set a read-only fine-grained token to unlock code
 search and raise the limit to 5000 per hour. Read-only by design: the plugin never creates issues,
@@ -79,9 +79,9 @@ service key (an earlier in-tree line did — see [Compatibility](#compatibility)
 
 ## Tools and error codes
 
-`github_search` takes `query` (required), `kind` (`repositories` default, or `issues` — which includes
-pull requests), `page`, and `perPage` (≤ 30). `github_get` takes `kind` (`repo` | `issue` | `file`),
-`owner`, `repo`, plus `number` for issues and `path` (with optional `ref`) for files. File paths are
+`github_search` takes `query` (required), `kind` (`repositories` default, `issues` — which includes
+pull requests, or `code` — requires token), `page`, and `perPage` (≤ 30). `github_get` takes `kind` (`repo` | `issue` | `issue_comments` | `file` | `dir`),
+`owner`, `repo`, plus `number` for `issue`/`issue_comments` (with optional `page`/`perPage`), and `path` (required for `file`, optional for `dir`, with optional `ref`). File paths are
 percent-encoded segment by segment, so spaces, non-ASCII names and `#`/`?` work; with `ref` the returned
 `htmlUrl` points at that revision rather than HEAD.
 

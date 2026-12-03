@@ -1,17 +1,19 @@
 /**
  * The model-facing github_search and github_get tools, bounded at the
- * value level for file content.
+ * value level for file content and issue comments.
  */
 import type { Context } from '@deepseek-ai/cordis';
-import type { GithubFileResult, GithubIssueDetail, GithubProviderLike, GithubRepoDetail, GithubSearchKind } from './types.ts';
+import type { GithubFileResult, GithubIssueCommentsResult, GithubIssueDetail, GithubProviderLike, GithubRepoDetail, GithubSearchKind } from './types.ts';
 /** Provider surface the tools execute against. */
 export type { GithubProviderLike };
 /** Default page size for one github_search call. */
 export declare const GITHUB_SEARCH_DEFAULT_PER_PAGE = 10;
 /** Default cap on the file characters one call returns. */
 export declare const GITHUB_FILE_MAX_CHARS = 200000;
+/** Default cap on issue comments text one call returns. */
+export declare const GITHUB_COMMENTS_MAX_CHARS = 60000;
 /** The resource kinds github_get accepts. */
-export type GithubGetKind = 'repo' | 'issue' | 'file';
+export type GithubGetKind = 'repo' | 'issue' | 'issue_comments' | 'file' | 'dir';
 /** The bounded file output value. */
 export interface GithubFileOutput {
     path: string;
@@ -67,6 +69,8 @@ export declare function parseGetArgs(args: {
     number?: number;
     path?: string;
     ref?: string;
+    page?: number;
+    perPage?: number;
 }): {
     kind: GithubGetKind;
     owner: string;
@@ -74,6 +78,8 @@ export declare function parseGetArgs(args: {
     number?: number;
     path?: string;
     ref?: string;
+    page?: number;
+    perPage?: number;
 };
 /**
  * Bound the file content at the value level, marking any cut.
@@ -85,6 +91,20 @@ export declare function formatSearchOutput(result: GithubSearchOutput): string;
 export declare function formatRepoOutput(detail: GithubRepoDetail): string;
 /** Format an issue detail as the model-facing text block. */
 export declare function formatIssueOutput(detail: GithubIssueDetail): string;
+/** Format paginated issue comments as the model-facing text block. */
+export declare function formatIssueCommentsOutput(result: GithubIssueCommentsResult, maxChars?: number): string;
+/** Format a directory listing as the model-facing text block. */
+export declare function formatDirOutput(dir: {
+    readonly path: string;
+    readonly htmlUrl: string;
+    readonly entries: readonly {
+        readonly name: string;
+        readonly path: string;
+        readonly type: string;
+        readonly size: number;
+        readonly htmlUrl: string;
+    }[];
+}): string;
 /** Format the bounded file output as the model-facing text block. */
 export declare function formatFileOutput(output: GithubFileOutput): string;
 /**

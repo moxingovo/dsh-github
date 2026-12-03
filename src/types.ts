@@ -1,11 +1,11 @@
 /**
- * Vocabulary for the dsh-github plugin: repository and issue search,
- * repository and issue details, and file content over the public GitHub
- * REST API.
+ * Vocabulary for the dsh-github plugin: repository, issue, and code search,
+ * repository and issue details, issue comments, directory listings, and file
+ * content over the public GitHub REST API.
  */
 
 /** The search scopes the provider supports. */
-export type GithubSearchKind = 'repositories' | 'issues'
+export type GithubSearchKind = 'repositories' | 'issues' | 'code'
 
 /** One search request. */
 export interface GithubSearchRequest {
@@ -19,14 +19,14 @@ export interface GithubSearchRequest {
   readonly perPage: number
 }
 
-/** One search hit, normalized across repositories and issues. */
+/** One search hit, normalized across repositories, issues, and code. */
 export interface GithubSearchItem {
-  readonly kind: 'repository' | 'issue'
+  readonly kind: 'repository' | 'issue' | 'code'
   /** Canonical URL. */
   readonly htmlUrl: string
-  /** Repository full name, or the issue title. */
+  /** Repository full name, issue title, or repo:path for code hits. */
   readonly title: string
-  /** Repository description, or the issue body opening. */
+  /** Repository description, issue body opening, or code fragment. */
   readonly description: string
   /** Owner login, or the issue author login. */
   readonly author: string
@@ -82,6 +82,28 @@ export interface GithubIssueDetail {
   readonly pullRequest: boolean
 }
 
+/** One comment under an issue or pull request. */
+export interface GithubIssueComment {
+  readonly id: number
+  readonly author: string
+  readonly body: string
+  readonly htmlUrl: string
+  readonly createdAt: string
+  readonly updatedAt: string
+  readonly reactionsTotal: number
+}
+
+/** One page of comments under an issue or pull request. */
+export interface GithubIssueCommentsResult {
+  readonly owner: string
+  readonly repo: string
+  readonly number: number
+  readonly page: number
+  readonly perPage: number
+  readonly hasMore: boolean
+  readonly items: readonly GithubIssueComment[]
+}
+
 /** One file's decoded text content. */
 export interface GithubFileResult {
   readonly path: string
@@ -89,6 +111,27 @@ export interface GithubFileResult {
   readonly size: number
   readonly content: string
 }
+
+/** One entry inside a repository directory listing. */
+export interface GithubDirEntry {
+  readonly name: string
+  readonly path: string
+  readonly type: 'file' | 'dir' | 'symlink' | 'submodule'
+  readonly size: number
+  readonly htmlUrl: string
+}
+
+/** A directory listing returned by the contents endpoint. */
+export interface GithubDirResult {
+  readonly path: string
+  readonly htmlUrl: string
+  readonly entries: readonly GithubDirEntry[]
+}
+
+/** Discriminated contents outcome: either a file or a directory. */
+export type GithubContentResult =
+  | ({ readonly entryType: 'file' } & GithubFileResult)
+  | ({ readonly entryType: 'dir' } & GithubDirResult)
 
 /**
  * The provider surface the tools execute against (the plugin's own
@@ -98,7 +141,9 @@ export interface GithubProviderLike {
   search(request: GithubSearchRequest, signal?: AbortSignal): Promise<GithubSearchResult>
   repo(request: { readonly owner: string; readonly repo: string }, signal?: AbortSignal): Promise<GithubRepoDetail>
   issue(request: { readonly owner: string; readonly repo: string; readonly number: number }, signal?: AbortSignal): Promise<GithubIssueDetail>
-  file(request: { readonly owner: string; readonly repo: string; readonly path: string; readonly ref?: string }, signal?: AbortSignal): Promise<GithubFileResult>
+  issueComments(request: { readonly owner: string; readonly repo: string; readonly number: number; readonly page: number; readonly perPage: number }, signal?: AbortSignal): Promise<GithubIssueCommentsResult>
+  file(request: { readonly owner: string; readonly repo: string; readonly path: string; readonly ref?: string }, signal?: AbortSignal): Promise<GithubContentResult>
+  dir(request: { readonly owner: string; readonly repo: string; readonly path: string; readonly ref?: string }, signal?: AbortSignal): Promise<GithubDirResult>
 }
 
 /**

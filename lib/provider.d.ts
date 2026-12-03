@@ -1,11 +1,11 @@
 /**
- * The GitHub REST API provider: repository/issue search, repository and
- * issue details, and base64 file content decoding. Anonymous by default;
- * an optional token unlocks code search and raises the rate limit. Every
- * request refuses redirects, and the token is only ever sent to the
- * configured API host.
+ * The GitHub REST API provider: repository/issue/code search, repository and
+ * issue details, issue comments, directory listings, and base64 file content
+ * decoding. Anonymous by default; an optional token unlocks code search and
+ * raises the rate limit. Every request refuses redirects, and the token is
+ * only ever sent to the configured API host.
  */
-import type { GithubFileResult, GithubIssueDetail, GithubRepoDetail, GithubSearchRequest, GithubSearchResult } from './types.ts';
+import type { GithubContentResult, GithubDirResult, GithubFileResult, GithubIssueCommentsResult, GithubIssueDetail, GithubRepoDetail, GithubSearchRequest, GithubSearchResult } from './types.ts';
 /** Provider registry id for the REST API implementation. */
 export declare const GITHUB_PROVIDER_ID = "github-api";
 /** Default API base URL. */
@@ -18,7 +18,7 @@ export declare const GITHUB_DEFAULT_REQUEST_TIMEOUT_MS = 30000;
 export declare const GITHUB_SEARCH_MAX_PER_PAGE = 100;
 /** Options for one provider instance. */
 export interface GithubApiProviderOptions {
-    /** API base URL; defaults to GITHUB_DEFAULT_BASE_URL. */
+    /** API base URL; defaults to GITHUB_DEFAULT_BASE_URL. Supports reverse proxies with path prefixes. */
     baseUrl?: string;
     /** Optional Bearer token; resolved by the plugin from the environment. */
     token?: string;
@@ -27,6 +27,11 @@ export interface GithubApiProviderOptions {
     /** Per-request timeout (ms); defaults to GITHUB_DEFAULT_REQUEST_TIMEOUT_MS. */
     requestTimeoutMs?: number;
 }
+/**
+ * Join baseUrl and an API path without stripping any path prefix in baseUrl
+ * (e.g. `https://proxy.example/https://api.github.com` stays intact).
+ */
+export declare function buildApiUrl(baseUrl: string, path: string, params: Readonly<Record<string, string | number>>): URL;
 /** The REST provider. Stateless beyond its options. */
 export declare class GithubApiProvider {
     readonly id = "github-api";
@@ -34,7 +39,7 @@ export declare class GithubApiProvider {
     constructor(options?: GithubApiProviderOptions);
     /** Always usable: anonymous access needs no credentials. */
     available(): boolean;
-    /** Search repositories or issues. */
+    /** Search repositories, issues, or code. */
     search(request: GithubSearchRequest, signal?: AbortSignal): Promise<GithubSearchResult>;
     /** Fetch one repository's metadata. */
     repo(request: {
@@ -47,13 +52,28 @@ export declare class GithubApiProvider {
         readonly repo: string;
         readonly number: number;
     }, signal?: AbortSignal): Promise<GithubIssueDetail>;
-    /** Fetch one file's decoded text content. */
+    /** Fetch one page of comments under an issue or pull request. */
+    issueComments(request: {
+        readonly owner: string;
+        readonly repo: string;
+        readonly number: number;
+        readonly page: number;
+        readonly perPage: number;
+    }, signal?: AbortSignal): Promise<GithubIssueCommentsResult>;
+    /** Fetch one file's decoded text content (returns a directory listing if the path is a directory). */
     file(request: {
         readonly owner: string;
         readonly repo: string;
         readonly path: string;
         readonly ref?: string;
-    }, signal?: AbortSignal): Promise<GithubFileResult>;
+    }, signal?: AbortSignal): Promise<GithubContentResult>;
+    /** Fetch one directory listing. */
+    dir(request: {
+        readonly owner: string;
+        readonly repo: string;
+        readonly path: string;
+        readonly ref?: string;
+    }, signal?: AbortSignal): Promise<GithubDirResult>;
     /**
      * One GET against the API host. Refuses any redirect and maps HTTP
      * status classes into structured errors carrying the API's message.
@@ -68,8 +88,16 @@ export declare function mapSearchData(data: unknown, kind: GithubSearchRequest['
 export declare function mapRepoData(data: unknown): GithubRepoDetail;
 /** Map an issue endpoint payload into the normalized detail. */
 export declare function mapIssueData(data: unknown): GithubIssueDetail;
+/** Map an issue comments endpoint payload into one normalized page. */
+export declare function mapIssueCommentsData(data: unknown, owner: string, repo: string, number: number, page: number, perPage: number): GithubIssueCommentsResult;
 /**
- * Map a contents endpoint payload into decoded text.
+ * Map a contents endpoint payload into either a directory listing (when the API
+ * returns an array) or decoded file text.
+ * @throws GithubError GITHUB_FILE_TOO_LARGE when the API omits file content.
+ */
+export declare function mapContentData(data: unknown, owner: string, repo: string, requestedPath: string, ref?: string): GithubContentResult;
+/**
+ * Map a contents endpoint file payload into decoded text.
  * @throws GithubError GITHUB_FILE_TOO_LARGE when the API omits the content.
  */
 export declare function mapFileData(data: unknown, owner: string, repo: string, ref?: string): GithubFileResult;
