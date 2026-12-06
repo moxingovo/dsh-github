@@ -21,10 +21,12 @@ export interface GithubFileOutput {
     size: number;
     truncated: boolean;
     content: string;
+    isBinary?: boolean;
 }
 /** One search hit as the tool output schema projects it. */
 export interface GithubSearchOutputItem {
     kind: string;
+    number?: number;
     htmlUrl: string;
     title: string;
     description: string;

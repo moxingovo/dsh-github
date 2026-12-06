@@ -1,6 +1,6 @@
 {
   "name": "dsh-plugin-github",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "DeepSeek Harness plugin: GitHub repository/issue/code search, repo/issue/comment details, directory listings, and file reading tools (github_search / github_get). Anonymous by default; an optional read-only fine-grained token unlocks code search and raises the rate limit.",
   "keywords": [
     "deepseek-harness",
@@ -49,7 +49,7 @@
     "vitest": "^4.1.11"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json && tsdown",
+    "build": "tsc -p tsconfig.json",
     "test": "vitest run",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "prepublishOnly": "npm run build"

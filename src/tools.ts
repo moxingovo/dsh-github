@@ -38,11 +38,13 @@ export interface GithubFileOutput {
   size: number
   truncated: boolean
   content: string
+  isBinary?: boolean
 }
 
 /** One search hit as the tool output schema projects it. */
 export interface GithubSearchOutputItem {
   kind: string
+  number?: number
   htmlUrl: string
   title: string
   description: string
@@ -147,6 +149,16 @@ export function parseGetArgs(args: {
  * Bound the file content at the value level, marking any cut.
  */
 export function githubFileOutput(file: GithubFileResult, maxChars: number): GithubFileOutput {
+  if (file.isBinary === true) {
+    return {
+      path: file.path,
+      htmlUrl: file.htmlUrl,
+      size: file.size,
+      truncated: false,
+      content: '',
+      isBinary: true,
+    }
+  }
   const truncated = file.content.length > maxChars
   return {
     path: file.path,
@@ -170,7 +182,9 @@ export function formatSearchOutput(result: GithubSearchOutput): string {
     if (item.state.length > 0) meta.push(item.state)
     if (item.createdAt.length > 0) meta.push('created: ' + item.createdAt.slice(0, 10))
     const suffix = meta.length > 0 ? ' — ' + meta.join(', ') : ''
-    const title = item.kind === 'issue' ? '#' + item.title : item.title
+    const title = item.kind === 'issue'
+      ? (item.number !== undefined ? '#' + String(item.number) + ' ' + item.title : item.title)
+      : item.title
     const label = '[' + title + '](' + item.htmlUrl + ')'
     const body = item.description.length > 0 ? ' — ' + item.description.slice(0, 120) : ''
     return '- ' + label + suffix + body
@@ -251,7 +265,10 @@ export function formatDirOutput(dir: {
 
 /** Format the bounded file output as the model-facing text block. */
 export function formatFileOutput(output: GithubFileOutput): string {
-  const header = 'File ' + output.path + ' (' + output.size + ' bytes)'
+  if (output.isBinary === true) {
+    return 'File ' + output.path + ' (' + output.size + ' bytes, binary file — content omitted)\nURL: ' + output.htmlUrl
+  }
+  const header = 'File ' + output.path + ' (' + output.size + ' bytes)\nURL: ' + output.htmlUrl
   const notice = output.truncated ? '\n\n(Content truncated. Fetch a specific file path for more.)' : ''
   return header + '\n\n' + output.content + notice
 }
@@ -287,6 +304,7 @@ export function applyGithubSearchTool(ctx: Context, service: GithubProviderLike,
               additionalProperties: false,
               properties: {
                 kind: { type: 'string', required: true },
+                number: { type: 'number' },
                 htmlUrl: { type: 'string', required: true },
                 title: { type: 'string', required: true },
                 description: { type: 'string', required: true },
@@ -412,6 +430,7 @@ export function applyGithubGetTool(ctx: Context, service: GithubProviderLike, ma
               size: { type: 'number', required: true },
               truncated: { type: 'boolean', required: true },
               content: { type: 'string', required: true },
+              isBinary: { type: 'boolean' },
             },
           },
           dir: {

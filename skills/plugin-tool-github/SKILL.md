@@ -5,7 +5,7 @@ description: Use before calling github_search or github_get — search GitHub re
 
 # GitHub 工具套件使用与排查指南（plugin-tool-github）
 
-插件版本：0.2.0（独立插件 `dsh-plugin-github`，已在 DeepSeek Harness 0.2.0-rc.2 / 0.1.7-rc.2 / 0.1.6-alpha.2 上验证）。
+插件版本：0.2.1（独立插件 `dsh-plugin-github`，已在 DeepSeek Harness 0.2.0-rc.2 / 0.1.7-rc.2 / 0.1.6-alpha.2 上验证）。
 
 ## 工具总览（2 个只读工具）
 
@@ -19,7 +19,7 @@ description: Use before calling github_search or github_get — search GitHub re
   - `dir`：列出仓库目录条目（`path` 可选，留空默认根目录；可选 `ref`）。
   - `file`：解码读取文本文件内容（需 `path`，可选 `ref`；含空格/中文/`#`/`?` 自动逐段编码；若路径是目录会自动返回目录清单）。
 
-> 只读设计：不能创建 issue、发评论或写代码。匿名每 IP 每小时 60 次；在 `~/.dsh/.env` 配只读 fine-grained `GITHUB_TOKEN` 后提升至 5000 次/小时并解锁 `kind=code`。
+> 只读设计：不能创建 issue、发评论或写代码；对 PR 仅支持读取主楼（`kind="issue"`）与讨论评论（`kind="issue_comments"`），不支持直接拉取 PR diff 或变更文件列表。读取二进制文件时会自动省略正文并返回 `htmlUrl`；空文件正常返回空正文。匿名每 IP 每小时 60 次；在 `~/.dsh/.env` 配只读 fine-grained `GITHUB_TOKEN` 后提升至 5000 次/小时并解锁 `kind=code`。
 
 ## 推荐调用策略
 

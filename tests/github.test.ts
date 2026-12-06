@@ -159,3 +159,59 @@ describe('plugin composition', () => {
     expect(result.isError).toBe(false)
   })
 })
+
+
+describe('bugfix regressions', () => {
+  it('handles empty files, binary files, and prefers record.html_url', () => {
+    const empty = mapFileData({
+      path: '.gitkeep',
+      size: 0,
+      content: '',
+      html_url: 'https://ghe.example.com/a/b/blob/main/.gitkeep',
+    }, 'a', 'b', 'main')
+    expect(empty.content).toBe('')
+    expect(empty.htmlUrl).toBe('https://ghe.example.com/a/b/blob/main/.gitkeep')
+
+    const binary = mapFileData({
+      path: 'logo.png',
+      size: 4,
+      content: Buffer.from([0x89, 0x50, 0x4e, 0x00]).toString('base64'),
+    }, 'a', 'b', 'main')
+    expect(binary.isBinary).toBe(true)
+    expect(formatFileOutput(githubFileOutput(binary, 1000))).toContain('binary file — content omitted')
+
+    expect(() => mapFileData({ path: 'huge.json', size: 2_000_000, content: '' }, 'a', 'b', 'main')).toThrow('over 1MB')
+  })
+
+  it('preserves and renders issue numbers in search results', () => {
+    const result = mapSearchData({
+      total_count: 1,
+      items: [{
+        number: 42,
+        title: 'Fix empty file bug',
+        html_url: 'https://github.com/a/b/issues/42',
+        user: { login: 'alice' },
+        state: 'open',
+        comments: 3,
+        created_at: '2026-12-01T00:00:00Z',
+      }],
+    }, 'issues', 1, 10)
+    expect(result.items[0]?.number).toBe(42)
+    expect(formatSearchOutput(result)).toContain('[#42 Fix empty file bug](https://github.com/a/b/issues/42)')
+  })
+
+  it('retries once on transient ECONNRESET', async () => {
+    let calls = 0
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+      calls++
+      if (calls === 1) {
+        const inner = Object.assign(new Error('socket reset'), { code: 'ECONNRESET' })
+        throw new TypeError('fetch failed', { cause: inner })
+      }
+      return jsonResponse({ full_name: 'a/b', html_url: 'https://github.com/a/b' })
+    })
+    const repo = await new GithubApiProvider().repo({ owner: 'a', repo: 'b' })
+    expect(calls).toBe(2)
+    expect(repo.fullName).toBe('a/b')
+  })
+})

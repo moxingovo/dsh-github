@@ -164,16 +164,27 @@ export class GithubApiProvider {
     }
     if (token !== undefined && token.length > 0) headers.authorization = 'Bearer ' + token
     const timeoutMs = this.options.requestTimeoutMs ?? GITHUB_DEFAULT_REQUEST_TIMEOUT_MS
-    const signals: AbortSignal[] = []
-    if (signal !== undefined) signals.push(signal)
-    signals.push(AbortSignal.timeout(timeoutMs))
-    let response: Response
-    try {
-      response = await fetch(url, { signal: AbortSignal.any(signals), redirect: 'manual', headers })
-    } catch (cause: unknown) {
-      if (signal?.aborted === true) throw cause
-      throw requestFailure(cause, url)
+    let response: Response | undefined
+    let lastError: unknown
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const signals: AbortSignal[] = []
+      if (signal !== undefined) signals.push(signal)
+      signals.push(AbortSignal.timeout(timeoutMs))
+      try {
+        response = await fetch(url, { signal: AbortSignal.any(signals), redirect: 'manual', headers })
+        break
+      } catch (cause: unknown) {
+        if (signal?.aborted === true) throw cause
+        lastError = cause
+        const code = causeCode(cause)
+        if (attempt === 0 && code !== undefined && RETRYABLE_NETWORK_CODES.has(code)) {
+          await sleep(300, signal)
+          continue
+        }
+        throw requestFailure(cause, url)
+      }
     }
+    if (response === undefined) throw requestFailure(lastError, url)
     if (response.status >= 300 && response.status < 400) {
       throw new GithubError('github refused a redirect (HTTP ' + response.status + ') from ' + url.host, 'GITHUB_REDIRECT_REFUSED', { statusCode: response.status })
     }
@@ -247,6 +258,7 @@ export function mapSearchData(data: unknown, kind: GithubSearchRequest['kind'], 
     const user = asRecord(row.user)
     items.push({
       kind: 'issue',
+      number,
       htmlUrl,
       title: nonEmptyString(row.title) ?? '',
       description: nonEmptyString(row.body) ?? '',
@@ -376,19 +388,62 @@ export function mapContentData(
 export function mapFileData(data: unknown, owner: string, repo: string, ref?: string): GithubFileResult {
   const record = asRecord(data)
   const path = nonEmptyString(record.path) ?? ''
-  const encoded = nonEmptyString(record.content)
+  const rawContent = record.content
   const size = finiteNumber(record.size, 0)
-  if (encoded === undefined) {
-    throw new GithubError('github did not inline this file (files over 1MB are not decoded)', 'GITHUB_FILE_TOO_LARGE')
-  }
   const encodeSegments = (text: string): string => text.split('/').map(segment => encodeURIComponent(segment)).join('/')
   const refSegment = ref !== undefined && ref.length > 0 ? encodeURIComponent(ref) : 'HEAD'
+  const fallbackHtmlUrl = 'https://github.com/' + owner + '/' + repo + '/blob/' + refSegment + '/' + encodeSegments(path)
+  const htmlUrl = nonEmptyString(record.html_url) ?? fallbackHtmlUrl
+  if (typeof rawContent !== 'string' || (rawContent.length === 0 && size > 0)) {
+    throw new GithubError('github did not inline this file (files over 1MB are not decoded)', 'GITHUB_FILE_TOO_LARGE')
+  }
+  if (rawContent.length === 0) {
+    return { path, htmlUrl, size, content: '' }
+  }
+  const bytes = Buffer.from(rawContent, 'base64')
+  const probeLen = Math.min(bytes.length, 8192)
+  let isBinary = false
+  for (let i = 0; i < probeLen; i++) {
+    if (bytes[i] === 0) {
+      isBinary = true
+      break
+    }
+  }
+  if (isBinary) {
+    return { path, htmlUrl, size, content: '', isBinary: true }
+  }
   return {
     path,
-    htmlUrl: 'https://github.com/' + owner + '/' + repo + '/blob/' + refSegment + '/' + encodeSegments(path),
+    htmlUrl,
     size,
-    content: Buffer.from(encoded, 'base64').toString('utf8'),
+    content: bytes.toString('utf8'),
   }
+}
+
+const RETRYABLE_NETWORK_CODES: ReadonlySet<string> = new Set([
+  'ECONNRESET',
+  'ETIMEDOUT',
+  'EPIPE',
+  'UND_ERR_SOCKET',
+  'UND_ERR_CONNECT_TIMEOUT',
+])
+
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted === true) {
+      reject(signal.reason)
+      return
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    const onAbort = (): void => {
+      clearTimeout(timer)
+      reject(signal?.reason)
+    }
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
 }
 
 const TLS_INTERCEPTION_CODES: ReadonlySet<string> = new Set([

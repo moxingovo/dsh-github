@@ -22,6 +22,8 @@ export interface GithubSearchRequest {
 /** One search hit, normalized across repositories, issues, and code. */
 export interface GithubSearchItem {
   readonly kind: 'repository' | 'issue' | 'code'
+  /** Issue or PR number (issues only). */
+  readonly number?: number
   /** Canonical URL. */
   readonly htmlUrl: string
   /** Repository full name, issue title, or repo:path for code hits. */
@@ -110,6 +112,7 @@ export interface GithubFileResult {
   readonly htmlUrl: string
   readonly size: number
   readonly content: string
+  readonly isBinary?: boolean
 }
 
 /** One entry inside a repository directory listing. */

@@ -4,6 +4,22 @@
 GitHub Release 正文。因此**顶部那一节的标题必须正好等于 `package.json` 的 version**
 (例如 `## 0.1.4`),并且这一节要自带完整叙述 —— 正文会一直取到下一个 `## ` 为止。
 
+## 0.2.1
+
+(2026-12-06) **修复空文件误报与 Issue 编号丢失，新增二进制文件保护与瞬断自动重试**。
+
+### 修复与优化
+
+- **修复空文件误报 `GITHUB_FILE_TOO_LARGE`**：读取 0 字节文件（如 `__init__.py`、`.gitkeep`）时不再因 `content: ""` 被误判为超过 1MB，正常返回空正文。
+- **修复 Issue 搜索结果缺少编号**：`mapSearchData` 保留 `number`，`formatSearchOutput` 规范输出 `[#<number> <title>](url)`，方便模型直接跟进调用 `github_get(kind="issue", number=...)`。
+- **新增二进制文件保护与 `record.html_url` 优先**：检测到 NUL 字节时标记 `isBinary: true` 并省略正文，避免乱码撑爆上下文；文件链接优先采用 API 返回的 `html_url`（兼容 GitHub Enterprise）。
+- **瞬时网络断连自动重试**：对幂等 GET 请求遇到的 `ECONNRESET` / `ETIMEDOUT` / `EPIPE` / `UND_ERR_SOCKET` 自动短退避重试一次，提升弱网与代理环境稳定性。
+- **清理多余的 `tsdown` 构建步骤**：`build` 统一为 `tsc -p tsconfig.json`，消除无关配置警告；同步完善 `skills/plugin-tool-github/SKILL.md`。
+
+### 验证
+
+- `npm run typecheck`、`npm run build`、`npm test`（13/13）全部通过。
+
 ## 0.2.0
 
 (2026-12-03) **补齐代码搜索、目录列表与 Issue 评论读取，并修复反代路径前缀与限流透出**。
