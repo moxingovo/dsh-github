@@ -16,6 +16,12 @@ export declare const GITHUB_DEFAULT_USER_AGENT = "dsh-github";
 export declare const GITHUB_DEFAULT_REQUEST_TIMEOUT_MS = 30000;
 /** The search endpoints' hard ceiling on page size (the API maximum). */
 export declare const GITHUB_SEARCH_MAX_PER_PAGE = 100;
+/** GitHub Search API returns at most the first 1000 results for any query. */
+export declare const GITHUB_SEARCH_RESULT_CAP = 1000;
+/** Reject blank names, invalid characters, and dot/dot-dot traversal segments. */
+export declare function assertSafeRepoSegment(value: string, label: 'owner' | 'repo'): string;
+/** Normalize a repository-relative path and reject any "." or ".." traversal segments. */
+export declare function normalizeRepoPath(rawPath: string): string;
 /** Options for one provider instance. */
 export interface GithubApiProviderOptions {
     /** API base URL; defaults to GITHUB_DEFAULT_BASE_URL. Supports reverse proxies with path prefixes. */
@@ -79,6 +85,7 @@ export declare class GithubApiProvider {
      * status classes into structured errors carrying the API's message.
      */
     private requestJson;
+    private requestJsonWithHeaders;
 }
 /**
  * Map a search endpoint payload into one normalized result page.
@@ -89,7 +96,7 @@ export declare function mapRepoData(data: unknown): GithubRepoDetail;
 /** Map an issue endpoint payload into the normalized detail. */
 export declare function mapIssueData(data: unknown): GithubIssueDetail;
 /** Map an issue comments endpoint payload into one normalized page. */
-export declare function mapIssueCommentsData(data: unknown, owner: string, repo: string, number: number, page: number, perPage: number): GithubIssueCommentsResult;
+export declare function mapIssueCommentsData(data: unknown, owner: string, repo: string, number: number, page: number, perPage: number, headers?: Headers): GithubIssueCommentsResult;
 /**
  * Map a contents endpoint payload into either a directory listing (when the API
  * returns an array) or decoded file text.

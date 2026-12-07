@@ -45,6 +45,8 @@ export interface GithubSearchOutput {
     hasMore: boolean;
     items: readonly GithubSearchOutputItem[];
 }
+/** Slice text to at most maxChars UTF-16 code units without splitting a surrogate pair. */
+export declare function safeSlice(text: string, maxChars: number): string;
 /**
  * Validate github_search arguments: a non-blank query, a known scope, and
  * positive bounded page numbers.

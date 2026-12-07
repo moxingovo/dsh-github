@@ -5,19 +5,19 @@ description: Use before calling github_search or github_get — search GitHub re
 
 # GitHub 工具套件使用与排查指南（plugin-tool-github）
 
-插件版本：0.2.1（独立插件 `dsh-plugin-github`，已在 DeepSeek Harness 0.2.0-rc.2 / 0.1.7-rc.2 / 0.1.6-alpha.2 上验证）。
+插件版本：0.2.2（独立插件 `dsh-plugin-github`，已在 DeepSeek Harness 0.2.0-rc.2 / 0.1.7-rc.2 / 0.1.6-alpha.2 上验证）。
 
 ## 工具总览（2 个只读工具）
 
 - `github_search`：支持 GitHub 原生搜索语法（如 `repo:vercel/next.js is:issue`、`agent harness language:typescript`、`stars:>1000`）。
   - `kind`：`repositories`（默认）、`issues`（含 PR）、`code`（代码搜索，需配置 `GITHUB_TOKEN`）。
-  - `page`（默认 1）、`perPage`（1–30，默认 10）。
+  - `page`（默认 1）、`perPage`（默认 10，默认上限 30，受插件配置 `searchMaxPerPage` 控制，GitHub Search API 单查询最多返回前 1000 条结果）。
 - `github_get`：按 `kind` 读取单项资源（必填 `owner`、`repo`）：
   - `repo`：仓库元数据（stars、forks、默认分支、license、topics、最近推送时间等）。
   - `issue`：Issue 或 PR 主楼正文与标签（需 `number`）。
   - `issue_comments`：分页读取 Issue/PR 讨论评论（需 `number`，可选 `page`、`perPage` 1–50 默认 20）。
   - `dir`：列出仓库目录条目（`path` 可选，留空默认根目录；可选 `ref`）。
-  - `file`：解码读取文本文件内容（需 `path`，可选 `ref`；含空格/中文/`#`/`?` 自动逐段编码；若路径是目录会自动返回目录清单）。
+  - `file`：解码读取文本文件内容（需 `path`，可选 `ref`；含空格/中文/`#`/`?` 自动逐段编码；若路径是目录自动返回目录清单，若为 `symlink`/`submodule` 自动返回指向的目标路径或子模块地址）。
 
 > 只读设计：不能创建 issue、发评论或写代码；对 PR 仅支持读取主楼（`kind="issue"`）与讨论评论（`kind="issue_comments"`），不支持直接拉取 PR diff 或变更文件列表。读取二进制文件时会自动省略正文并返回 `htmlUrl`；空文件正常返回空正文。匿名每 IP 每小时 60 次；在 `~/.dsh/.env` 配只读 fine-grained `GITHUB_TOKEN` 后提升至 5000 次/小时并解锁 `kind=code`。
 
@@ -34,7 +34,10 @@ description: Use before calling github_search or github_get — search GitHub re
 |---|---|
 | `GITHUB_UNAUTHORIZED` | 401，需要 Token（典型为 `kind=code`）；换用仓库/Issue 搜索或提醒检查 `~/.dsh/.env` 中的 `GITHUB_TOKEN`。 |
 | `GITHUB_FORBIDDEN` | 403，速率限制或权限不足（错误消息附带 `rate-limit remaining` 与重置时间）；限流时复用已有摘要、减少调用。 |
+| `GITHUB_RATE_LIMITED` | 429，触发 GitHub 二级速率限制（错误消息附带 `retry-after` 秒数与 `rate-limit` 信息）；按提示等待或减少并发检索。 |
 | `GITHUB_NOT_FOUND` | 404，核对 `owner`/`repo`/`path`/`ref` 拼写。 |
+| `GITHUB_BAD_REQUEST` | 参数非法（如 `owner`/`repo`/`path` 含 `.` 或 `..` 路径段）。 |
+| `GITHUB_BAD_RESPONSE` | HTTP 2xx 响应体不是合法 JSON（常见于错误的反代 `baseUrl` 返回了 HTML 登录页或静态页）；检查 `baseUrl` 配置。 |
 | `GITHUB_FILE_TOO_LARGE` | API 不内联超过 1MB 的文件（工具层另在 200000 字符处截断）；引用 `htmlUrl` 让用户自查。 |
 | `GITHUB_API_ERROR` | 422 搜索语法非法或其它非 2xx；简化 query。 |
 | `GITHUB_REDIRECT_REFUSED` | 拒绝重定向（凭据安全保护生效）。 |

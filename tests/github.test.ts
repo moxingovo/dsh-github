@@ -1,11 +1,13 @@
 /** dsh-github plugin tests against the published @deepseek-ai peer deps. */
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { GithubApiProvider, buildApiUrl, mapContentData, mapFileData, mapIssueCommentsData, mapIssueData, mapRepoData, mapSearchData } from '../src/provider.ts'
+import { GithubApiProvider, buildApiUrl, mapContentData, mapFileData, mapIssueCommentsData, mapIssueData, mapRepoData, mapSearchData, normalizeRepoPath } from '../src/provider.ts'
 import { GithubError } from '../src/types.ts'
-import { formatDirOutput, formatFileOutput, formatIssueCommentsOutput, formatIssueOutput, formatRepoOutput, formatSearchOutput, githubFileOutput, parseGetArgs, parseSearchArgs } from '../src/tools.ts'
+import { formatDirOutput, formatFileOutput, formatIssueCommentsOutput, formatIssueOutput, formatRepoOutput, formatSearchOutput, githubFileOutput, parseGetArgs, parseSearchArgs, safeSlice } from '../src/tools.ts'
 import * as plugin from '../src/index.ts'
 
 function jsonResponse(body: unknown, init: ResponseInit = {}): Response {
@@ -213,5 +215,95 @@ describe('bugfix regressions', () => {
     const repo = await new GithubApiProvider().repo({ owner: 'a', repo: 'b' })
     expect(calls).toBe(2)
     expect(repo.fullName).toBe('a/b')
+  })
+})
+
+
+describe('v0.2.2 audit regressions', () => {
+  it('blocks .. and . path traversal in parseGetArgs and GithubApiProvider (P0-4)', async () => {
+    expect(() => parseGetArgs({ kind: 'repo', owner: '..', repo: 'a' })).toThrow()
+    expect(() => parseGetArgs({ kind: 'repo', owner: 'a', repo: '.' })).toThrow()
+    expect(() => parseGetArgs({ kind: 'file', owner: 'a', repo: 'b', path: '../../../etc/passwd' })).toThrow()
+    expect(() => parseGetArgs({ kind: 'dir', owner: 'a', repo: 'b', path: 'src/../lib' })).toThrow()
+    expect(() => normalizeRepoPath('a/./b')).toThrow(GithubError)
+    const provider = new GithubApiProvider()
+    await expect(provider.repo({ owner: '..', repo: '..' })).rejects.toMatchObject({ code: 'GITHUB_BAD_REQUEST' })
+    await expect(provider.file({ owner: 'octocat', repo: 'Hello-World', path: '../../../torvalds/linux/contents' })).rejects.toMatchObject({ code: 'GITHUB_BAD_REQUEST' })
+  })
+
+  it('maps HTTP 429 secondary rate limit with retry-after and preserves HTML 404/502 status semantics (G-1, G-2)', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({ message: 'You have exceeded a secondary rate limit' }), {
+      status: 429,
+      headers: { 'content-type': 'application/json', 'retry-after': '60' },
+    }))
+    await expect(new GithubApiProvider().repo({ owner: 'a', repo: 'b' })).rejects.toMatchObject({
+      code: 'GITHUB_RATE_LIMITED',
+      statusCode: 429,
+      message: expect.stringContaining('retry-after=60s'),
+    })
+    vi.restoreAllMocks()
+
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('<html><body>404 Not Found</body></html>', { status: 404 }))
+    await expect(new GithubApiProvider().repo({ owner: 'a', repo: 'b' })).rejects.toMatchObject({
+      code: 'GITHUB_NOT_FOUND',
+      statusCode: 404,
+    })
+    vi.restoreAllMocks()
+
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('<html>502 Bad Gateway</html>', { status: 502 }))
+    await expect(new GithubApiProvider().repo({ owner: 'a', repo: 'b' })).rejects.toMatchObject({
+      code: 'GITHUB_API_ERROR',
+      statusCode: 502,
+      message: expect.stringContaining('502 Bad Gateway'),
+    })
+  })
+
+  it('caps search hasMore at 1000 results and collapses multiline issue descriptions (G-3, G-4)', () => {
+    const capped = mapSearchData({
+      total_count: 50_000,
+      items: [{ full_name: 'a/b', html_url: 'https://github.com/a/b', owner: { login: 'a' } }],
+    }, 'repositories', 34, 30)
+    expect(capped.hasMore).toBe(false)
+
+    const issueRes = mapSearchData({
+      total_count: 1,
+      items: [{
+        number: 1,
+        title: 'Bug',
+        html_url: 'https://github.com/a/b/issues/1',
+        user: { login: 'u' },
+        state: 'open',
+        body: 'line1\n\n## Heading\n- bullet',
+      }],
+    }, 'issues', 1, 10)
+    expect(issueRes.items[0]?.description).toBe('line1 ## Heading - bullet')
+    expect(formatSearchOutput(issueRes)).not.toContain('\n## Heading')
+  })
+
+  it('handles symlinks, submodules, Link pagination headers, and UTF-16 surrogate pairs (G-5, O-7, O-8)', () => {
+    const sym = mapContentData({ type: 'symlink', path: 'link', size: 12, target: 'docs/README.md', html_url: 'https://github.com/a/b/blob/main/link' }, 'a', 'b', 'link')
+    expect(sym.entryType === 'file' && sym.content).toContain('symlink -> docs/README.md')
+
+    const sub = mapContentData({ type: 'submodule', path: 'vendor/x', size: 0, submodule_git_url: 'https://github.com/x/y.git', html_url: 'https://github.com/a/b/tree/main/vendor/x' }, 'a', 'b', 'vendor/x')
+    expect(sub.entryType === 'file' && sub.content).toContain('submodule -> https://github.com/x/y.git')
+
+    const twenty = Array.from({ length: 20 }, (_, i) => ({ id: i + 1, user: { login: 'u' }, body: 'hi' }))
+    const noNext = mapIssueCommentsData(twenty, 'a', 'b', 1, 1, 20, new Headers({ 'x-github-request-id': 'req-1' }))
+    expect(noNext.hasMore).toBe(false)
+    const withNext = mapIssueCommentsData(twenty, 'a', 'b', 1, 1, 20, new Headers({ link: '<https://api.github.com/x?page=2>; rel="next"' }))
+    expect(withNext.hasMore).toBe(true)
+
+    expect(safeSlice('ab😀cd', 3)).toBe('ab')
+    expect(safeSlice('ab😀cd', 4)).toBe('ab😀')
+  })
+
+  it('keeps package.json, CHANGELOG.md, and SKILL.md versions aligned', () => {
+    const root = join(import.meta.dirname, '..')
+    const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as { version: string }
+    const changelog = readFileSync(join(root, 'CHANGELOG.md'), 'utf8')
+    const skill = readFileSync(join(root, 'skills', 'plugin-tool-github', 'SKILL.md'), 'utf8')
+    const firstSection = /^##\s+([^\s]+)/m.exec(changelog)?.[1]
+    expect(firstSection).toBe(pkg.version)
+    expect(skill).toContain(pkg.version)
   })
 })

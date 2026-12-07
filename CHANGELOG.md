@@ -4,6 +4,24 @@
 GitHub Release 正文。因此**顶部那一节的标题必须正好等于 `package.json` 的 version**
 (例如 `## 0.1.4`),并且这一节要自带完整叙述 —— 正文会一直取到下一个 `## ` 为止。
 
+## 0.2.2
+
+(2026-12-07) **安全加固（阻断 `..` 路径穿越）、HTTP 429 与非 JSON 错误页语义保留、Search 1000 条上限与 `symlink`/`submodule` 支持**。
+
+### 安全与修复
+
+- **阻断 `..` 路径穿越（P0）**：`parseGetArgs` 与 `GithubApiProvider` 双层拒绝 `owner` / `repo` 为 `.` 或 `..`，并拒绝 `file` / `dir` 的 `path` 中包含空段、`.` 或 `..`（抛 `GITHUB_BAD_REQUEST`），彻底防止通过 `../` 逃逸 `/repos/{owner}/{repo}` 边界或反代前缀。
+- **HTTP 429 二级限流专有错误码**：新增 `GITHUB_RATE_LIMITED`（HTTP 429），在 403/429 错误中统一解析并透出 `retry-after` 与 `x-ratelimit-remaining` / `x-ratelimit-reset`。
+- **反代非 JSON 错误页保留 HTTP 状态语义**：非 2xx 响应即使返回 HTML 错误页（如反代 404 / 502 / 503）也不再被覆盖为 `GITHUB_BAD_RESPONSE`，而是提取文本摘要并保留原始 HTTP 状态映射（如 404 → `GITHUB_NOT_FOUND`）。
+- **Search 1000 条硬上限与 Issue 描述折叠**：`mapSearchData` 遵循 GitHub Search API 前 1000 条硬上限计算 `hasMore`，避免翻页撞 422；折叠并截断 Issue 正文空白与换行，防止破坏 Markdown 列表结构与撑爆 JSON 载荷。
+- **识别 `symlink` 与 `submodule`**：`mapFileData` 遇到符号链接或 Git 子模块时返回明确的目标路径/子模块 URL 说明，不再误报 `GITHUB_FILE_TOO_LARGE`。
+- **精确分页与 UTF-16 安全截断**：`issueComments` 优先依据 HTTP `Link` 头判定 `hasMore`（消除刚好满页时的多余空翻页）；新增 `safeSlice` 防止截断位置切开 UTF-16 代理对（emoji/扩展汉字）；`perPage` 参数描述动态提示当前上限。
+- **同步更新 `SKILL.md` 与版本一致性单测**：补齐新错误码表，并在单元测试中自动校验 `package.json`、`CHANGELOG.md` 与 `SKILL.md` 版本号一致性。
+
+### 验证
+
+- `npm run typecheck`、`npm run build`、`npm test` 全部通过。
+
 ## 0.2.1
 
 (2026-12-06) **修复空文件误报与 Issue 编号丢失，新增二进制文件保护与瞬断自动重试**。
