@@ -220,15 +220,43 @@ describe('bugfix regressions', () => {
 
 
 describe('v0.2.2 audit regressions', () => {
-  it('blocks .. and . path traversal in parseGetArgs and GithubApiProvider (P0-4)', async () => {
-    expect(() => parseGetArgs({ kind: 'repo', owner: '..', repo: 'a' })).toThrow()
-    expect(() => parseGetArgs({ kind: 'repo', owner: 'a', repo: '.' })).toThrow()
-    expect(() => parseGetArgs({ kind: 'file', owner: 'a', repo: 'b', path: '../../../etc/passwd' })).toThrow()
-    expect(() => parseGetArgs({ kind: 'dir', owner: 'a', repo: 'b', path: 'src/../lib' })).toThrow()
-    expect(() => normalizeRepoPath('a/./b')).toThrow(GithubError)
+  it('blocks .. and . path traversal with structured GITHUB_BAD_REQUEST in parseGetArgs and GithubApiProvider (P0-4)', async () => {
+    const expectBadRequest = (fn: () => unknown): void => {
+      let caught: unknown
+      try {
+        fn()
+      } catch (err) {
+        caught = err
+      }
+      expect(caught).toBeInstanceOf(GithubError)
+      expect((caught as GithubError).code).toBe('GITHUB_BAD_REQUEST')
+    }
+    expectBadRequest(() => parseGetArgs({ kind: 'repo', owner: '..', repo: 'a' }))
+    expectBadRequest(() => parseGetArgs({ kind: 'repo', owner: 'a', repo: '.' }))
+    expectBadRequest(() => parseGetArgs({ kind: 'repo', owner: 'a b', repo: 'c' }))
+    expectBadRequest(() => parseGetArgs({ kind: 'file', owner: 'a', repo: 'b', path: '../../../etc/passwd' }))
+    expectBadRequest(() => parseGetArgs({ kind: 'dir', owner: 'a', repo: 'b', path: 'src/../lib' }))
+    expectBadRequest(() => parseGetArgs({ kind: 'file', owner: 'a', repo: 'b', path: 'a//b' }))
+    expectBadRequest(() => normalizeRepoPath('a/./b'))
     const provider = new GithubApiProvider()
     await expect(provider.repo({ owner: '..', repo: '..' })).rejects.toMatchObject({ code: 'GITHUB_BAD_REQUEST' })
     await expect(provider.file({ owner: 'octocat', repo: 'Hello-World', path: '../../../torvalds/linux/contents' })).rejects.toMatchObject({ code: 'GITHUB_BAD_REQUEST' })
+  })
+
+  it('rejects path traversal at the github_get tool entry without issuing any HTTP request', async () => {
+    const ctx = new Context()
+    await (ctx.plugin(SystemPrompt, {})).await()
+    await (ctx.plugin(ToolRuntime, {})).await()
+    const fetchSpy = vi.spyOn(globalThis, 'fetch')
+    await (ctx.plugin(plugin, {})).await()
+    const result = await ctx.tools.execute({
+      signal: new AbortController().signal,
+      callId: 'c-bad-path' as never,
+      name: 'github_get',
+      arguments: { kind: 'file', owner: 'octocat', repo: 'Hello-World', path: '../secret' },
+    })
+    expect(result.isError).toBe(true)
+    expect(fetchSpy).not.toHaveBeenCalled()
   })
 
   it('maps HTTP 429 secondary rate limit with retry-after and preserves HTML 404/502 status semantics (G-1, G-2)', async () => {
@@ -297,13 +325,23 @@ describe('v0.2.2 audit regressions', () => {
     expect(safeSlice('ab😀cd', 4)).toBe('ab😀')
   })
 
-  it('keeps package.json, CHANGELOG.md, and SKILL.md versions aligned', () => {
+  it('keeps package.json, CHANGELOG.md, SKILL.md, and README docs aligned', () => {
     const root = join(import.meta.dirname, '..')
-    const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as { version: string }
+    const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as { version: string; files: string[] }
     const changelog = readFileSync(join(root, 'CHANGELOG.md'), 'utf8')
     const skill = readFileSync(join(root, 'skills', 'plugin-tool-github', 'SKILL.md'), 'utf8')
+    const readmeEn = readFileSync(join(root, 'README.md'), 'utf8')
+    const readmeZh = readFileSync(join(root, 'docs', 'README.zh.md'), 'utf8')
     const firstSection = /^##\s+([^\s]+)/m.exec(changelog)?.[1]
     expect(firstSection).toBe(pkg.version)
     expect(skill).toContain(pkg.version)
+    expect(pkg.files).toContain('README.md')
+    expect(pkg.files).not.toContain('README.zh.md')
+    expect(readmeEn).not.toContain('plugin-web-github')
+    expect(readmeZh).not.toContain('plugin-web-github')
+    expect(readmeEn).toContain('GITHUB_RATE_LIMITED')
+    expect(readmeEn).toContain('GITHUB_BAD_REQUEST')
+    expect(readmeZh).toContain('GITHUB_RATE_LIMITED')
+    expect(readmeZh).toContain('GITHUB_BAD_REQUEST')
   })
 })

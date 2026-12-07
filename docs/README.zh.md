@@ -1,6 +1,6 @@
 # dsh-plugin-github
 
-**简体中文** | [English](README.md) · [更新日志](CHANGELOG.md) · [下载](https://github.com/moxingovo/dsh-github/releases)
+**简体中文** | [English](../README.md) · [更新日志](../CHANGELOG.md) · [下载](https://github.com/moxingovo/dsh-github/releases)
 
 为 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 打造的 **GitHub 检索插件**。
 安装后 Agent 获得两个工具：
@@ -16,8 +16,8 @@
 
 > 非官方社区插件，与 DeepSeek、GitHub 官方均无关。
 >
-> **Harness 兼容性**：**0.1.4** 已在 **DeepSeek Harness 0.1.7-rc.2** 上验证，0.1.3 已在
-> **0.1.6-alpha.2** 上验证 —— **两条线都无需改动运行时代码**。0.1.0–0.1.7 全线可用。
+> **Harness 兼容性**：**0.2.3** 已在 **DeepSeek Harness 0.2.0-rc.2**、**0.1.7-rc.2** 与
+> **0.1.6-alpha.2** 上验证，同一份构建兼容 0.1.0–0.2.x 全线。
 > 版本对照见[兼容性](#兼容性)。
 
 ## 安装
@@ -87,13 +87,15 @@ GITHUB_TOKEN=github_pat_...
 | 代码 | 含义 |
 |---|---|
 | `GITHUB_UNAUTHORIZED` | 401 —— 需要 token（典型是代码搜索）。 |
-| `GITHUB_FORBIDDEN` | 403 —— 速率限制或权限不足。 |
+| `GITHUB_FORBIDDEN` | 403 —— 速率限制或权限不足（透出 `x-ratelimit-remaining` 与重置时间）。 |
+| `GITHUB_RATE_LIMITED` | 429 —— 二级速率限制（透出 `retry-after` 秒数与限流头）。 |
 | `GITHUB_NOT_FOUND` | 404 —— 仓库、issue 或路径不存在。 |
-| `GITHUB_API_ERROR` | 422 搜索语法非法，或其它非 2xx。 |
-| `GITHUB_BAD_RESPONSE` | 非 JSON 响应体。 |
+| `GITHUB_BAD_REQUEST` | 参数非法或路径穿越拦截（`owner`/`repo`/`path` 含空段、`.` 或 `..`）。 |
+| `GITHUB_API_ERROR` | 422 搜索语法非法，或其它非 2xx（含反代 HTML 错误页，保留原始 HTTP 状态语义）。 |
+| `GITHUB_BAD_RESPONSE` | HTTP 2xx 响应体不是合法 JSON（常见于反代配置错误返回 HTML 页）。 |
 | `GITHUB_REDIRECT_REFUSED` | 出现重定向被拒 —— 凭据安全保护生效。 |
 | `GITHUB_TLS_UNTRUSTED` | HTTPS 被代理/杀软/本地加速器在中间重签，而本运行时只信内置 CA 清单——见技能里的 TLS 说明。 |
-| `GITHUB_REQUEST_FAILED` | 网络失败，含超时；0.1.6 起消息里附底层 code（如 `[ECONNREFUSED]`）。 |
+| `GITHUB_REQUEST_FAILED` | 网络失败，含超时（瞬断自动重试一次；消息附底层 code 如 `[ECONNREFUSED]`）。 |
 | `GITHUB_FILE_TOO_LARGE` | API 不下发超过 1MB 的文件内容。 |
 
 读文件有两条互不相干的边界：API 最多内联 1MB（超过即 `GITHUB_FILE_TOO_LARGE`），工具层在
@@ -137,13 +139,13 @@ cp -r node_modules/dsh-plugin-github/skills/* ~/.dsh/skills/
 
 ```sh
 npm ci
-npm test          # 10 项，完全离线（HTTP 全部 mock）
+npm test          # 19 项，完全离线（HTTP 全部 mock）
 npm run typecheck # 针对已发布的 DeepSeek Harness 包执行
 npm run build
 ```
 
 仓库用 `package-lock.json` 钉死依赖树，CI 跑的就是上面这四条命令
-（`.github/workflows/ci.yml`）。发布流程见 [RELEASE.md](RELEASE.md)。
+（`.github/workflows/ci.yml`）。发布流程见 [RELEASE.md](../RELEASE.md)。
 
 ## 已知问题
 
@@ -158,14 +160,18 @@ lockfile 已锁定可用版本。这是上游 rc 阶段的发布问题，上游�
 
 | 插件版本 | DeepSeek Harness | 说明 |
 |---|---|---|
-| 0.1.4 | **0.1.7-rc.2** | 已验证，运行时代码无需改动；`devDependencies` 指向 `@deepseek-ai/*@0.1.7-rc.2`，typecheck 即为兼容性验证。 |
+| 0.2.3 | **0.2.0-rc.2**、0.1.7-rc.2、0.1.6-alpha.2 | 工具入口 `parseGetArgs` / `parseSearchArgs` 统一抛出结构化 `GITHUB_BAD_REQUEST`；修复 npm 默认展示中文页问题并全面同步中英文文档。 |
+| 0.2.2 | **0.2.0-rc.2**、0.1.7-rc.2、0.1.6-alpha.2 | 阻断路径穿越、新增 HTTP 429 `GITHUB_RATE_LIMITED`、非 2xx HTML 错误页保留状态语义、Search 1000 条硬上限、symlink/submodule 与 `Link` 头分页。 |
+| 0.2.1 | **0.2.0-rc.2**、0.1.7-rc.2、0.1.6-alpha.2 | 修复空文件误报与 Issue 搜索缺编号，新增二进制保护与瞬断自动重试。 |
+| 0.2.0 | **0.2.0-rc.2**、0.1.7-rc.2、0.1.6-alpha.2 | 新增代码搜索（`code`）、目录列表（`dir`）、Issue 评论（`issue_comments`）、反代路径前缀、403 限流头透出，并合并精简为单份 `plugin-tool-github` 技能。 |
+| 0.1.5–0.1.6 | **0.2.0-rc.2**、0.1.7-rc.2 | 在 DSH 0.2.0-rc.2（官方桌面端内置运行时）上验证通过；新增 `GITHUB_TLS_UNTRUSTED` 诊断。 |
+| 0.1.4 | 0.1.7-rc.2 | 已验证，运行时代码无需改动。 |
 | 0.1.3 | 0.1.6-alpha.2 | 已验证，运行时代码无需改动（本插件不使用 typert codec API）。 |
 | 0.1.2 | 0.1.0 – 0.1.6 | 路径编码 + ref 感知的 `htmlUrl`。 |
 | 0.1.0–0.1.1 | 0.1.0 线 | `github_search` / `github_get`。 |
 
-0.1.7-rc.2 上实测：`github_search`（repositories 与 issues 两种 kind）与 `github_get`
-（`repo` 与 `file`）可用。typecheck、build 与全部 7 项测试针对 `@deepseek-ai/*@0.1.7-rc.2` 通过。
+typecheck、build 与全部 19 项离线测试针对 `@deepseek-ai/*@0.2.0-rc.2` 通过。
 
 ## 许可证
 
-MIT，见 [LICENSE](LICENSE)。
+MIT，见 [LICENSE](../LICENSE)。

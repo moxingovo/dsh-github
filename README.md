@@ -1,6 +1,6 @@
 # dsh-plugin-github
 
-[中文](README.zh.md) | **English** · [Changelog](CHANGELOG.md) · [Releases](https://github.com/moxingovo/dsh-github/releases)
+[中文](https://github.com/moxingovo/dsh-github/blob/main/docs/README.zh.md) | **English** · [Changelog](https://github.com/moxingovo/dsh-github/blob/main/CHANGELOG.md) · [Releases](https://github.com/moxingovo/dsh-github/releases)
 
 A **GitHub retrieval plugin** for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness).
 After install the agent gains two tools:
@@ -16,8 +16,8 @@ comments, or code.
 
 > Unofficial community plugin — not affiliated with DeepSeek or GitHub.
 >
-> **Harness compatibility**: **0.1.4** is verified on **DeepSeek Harness 0.1.7-rc.2**, and 0.1.3 on
-> **0.1.6-alpha.2** — **no runtime code change was needed for either**. The 0.1.0–0.1.7 lines all work.
+> **Harness compatibility**: **0.2.3** is verified on **DeepSeek Harness 0.2.0-rc.2**, **0.1.7-rc.2**, and
+> **0.1.6-alpha.2** from one build. The 0.1.0–0.2.x lines all work.
 > Version map in [Compatibility](#compatibility).
 
 ## Install
@@ -90,13 +90,15 @@ Tools fail with structured errors carrying these codes:
 | Code | Meaning |
 |---|---|
 | `GITHUB_UNAUTHORIZED` | 401 — needs a token (typically code search). |
-| `GITHUB_FORBIDDEN` | 403 — rate limit or insufficient permissions. |
+| `GITHUB_FORBIDDEN` | 403 — rate limit or insufficient permissions (surfaces `x-ratelimit-remaining` and reset time). |
+| `GITHUB_RATE_LIMITED` | 429 — secondary rate limit (surfaces `retry-after` and rate-limit headers). |
 | `GITHUB_NOT_FOUND` | 404 — repository, issue or path does not exist. |
-| `GITHUB_API_ERROR` | 422 invalid search syntax, or another non-2xx status. |
-| `GITHUB_BAD_RESPONSE` | Non-JSON response body. |
+| `GITHUB_BAD_REQUEST` | Invalid arguments or blocked path traversal (`.`, `..`, or empty path segments in `owner`/`repo`/`path`). |
+| `GITHUB_API_ERROR` | 422 invalid search syntax, or another non-2xx status (including reverse-proxy HTML error pages). |
+| `GITHUB_BAD_RESPONSE` | HTTP 2xx response whose body is not valid JSON (e.g. misconfigured reverse-proxy HTML page). |
 | `GITHUB_REDIRECT_REFUSED` | A redirect was refused — the credential-safety guard. |
 | `GITHUB_TLS_UNTRUSTED` | The HTTPS connection was re-signed by a proxy, antivirus scanner, or a local accelerator, and this runtime trusts only its built-in CA list — see the TLS caveat under Skills. |
-| `GITHUB_REQUEST_FAILED` | Network failure, including timeouts; since 0.1.6 the message carries the underlying code (e.g. `[ECONNREFUSED]`). |
+| `GITHUB_REQUEST_FAILED` | Network failure, including timeouts (transient socket resets retry once; carries underlying code e.g. `[ECONNREFUSED]`). |
 | `GITHUB_FILE_TOO_LARGE` | The API does not inline files over 1MB, so no content is returned. |
 
 Two independent boundaries apply to file reads: the API inlines at most 1MB (`GITHUB_FILE_TOO_LARGE`
@@ -104,11 +106,9 @@ above), and the tool truncates at `fileMaxChars` (default 200000) with `truncate
 
 ## Skills
 
-Two companion skills ship in `skills/`:
+One consolidated skill ships in `skills/`:
 
-- `plugin-tool-github` — tool usage: arguments, search syntax, error routing, fallbacks.
-- `plugin-web-github` — the host-side provider: config keys, the `GITHUB_TOKEN` credential, rate
-  limits, the 1MB boundary, the TLS-interception caveat, and the full error-code table.
+- `plugin-tool-github` — unified guide covering tool usage (arguments, search syntax, error routing, fallbacks) and host-side troubleshooting (`GITHUB_TOKEN` credential, rate limits, 1MB boundary, TLS-interception caveat, and the full error-code table).
 
 **DeepSeek Harness does not auto-load skills that live inside a plugin package.** Copy them into your
 user skill root, or point a preset's `skill-filesystem` at the installed package:
@@ -143,7 +143,7 @@ Node 22 or newer:
 
 ```sh
 npm ci
-npm test          # 8 tests, fully offline (mocked HTTP)
+npm test          # 19 tests, fully offline (mocked HTTP)
 npm run typecheck # runs against the published DeepSeek Harness packages
 npm run build
 ```
@@ -165,13 +165,17 @@ upstream rc-stage publishing issue and disappears once upstream fixes the metada
 
 | Plugin | DeepSeek Harness | Notes |
 |---|---|---|
-| 0.1.4 | **0.1.7-rc.2** | Verified; runtime unchanged. `devDependencies` now target `@deepseek-ai/*@0.1.7-rc.2`, so the typecheck is the compatibility check. |
+| 0.2.3 | **0.2.0-rc.2**, 0.1.7-rc.2, 0.1.6-alpha.2 | Tool-entry `parseGetArgs` / `parseSearchArgs` emit structured `GITHUB_BAD_REQUEST`; English npm homepage (`readmeFilename`) and bilingual docs synchronized. |
+| 0.2.2 | **0.2.0-rc.2**, 0.1.7-rc.2, 0.1.6-alpha.2 | Path traversal blocking, HTTP 429 `GITHUB_RATE_LIMITED`, non-2xx HTML status preservation, 1000-result search cap, symlink/submodule & `Link`-header pagination. |
+| 0.2.1 | **0.2.0-rc.2**, 0.1.7-rc.2, 0.1.6-alpha.2 | Empty file fix, issue `#number` in search output, binary file protection, transient network retry. |
+| 0.2.0 | **0.2.0-rc.2**, 0.1.7-rc.2, 0.1.6-alpha.2 | Added `kind="code"`, `kind="dir"`, `kind="issue_comments"`, reverse-proxy `baseUrl` path prefix, 403 rate-limit headers, and consolidated single `plugin-tool-github` skill. |
+| 0.1.5–0.1.6 | **0.2.0-rc.2**, 0.1.7-rc.2 | Verified on DSH 0.2.0-rc.2 (official desktop runtime); added `GITHUB_TLS_UNTRUSTED` diagnostic. |
+| 0.1.4 | 0.1.7-rc.2 | Verified; runtime unchanged. |
 | 0.1.3 | 0.1.6-alpha.2 | Verified; runtime unchanged (the plugin uses no typert codec API). |
 | 0.1.2 | 0.1.0 – 0.1.6 | Path encoding + ref-aware `htmlUrl`. |
 | 0.1.0–0.1.1 | 0.1.0 line | `github_search` / `github_get`. |
 
-Live-verified on 0.1.7-rc.2: `github_search` (repositories and issues) and `github_get`
-(`repo` and `file`). Typecheck, build and all 7 tests pass against `@deepseek-ai/*@0.1.7-rc.2`.
+Typecheck, build, and all 19 offline tests pass against `@deepseek-ai/*@0.2.0-rc.2`.
 
 ## License
 

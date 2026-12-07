@@ -15,6 +15,7 @@ import type {
   GithubRepoDetail,
   GithubSearchKind,
 } from './types.ts'
+import { GithubError } from './types.ts'
 
 /** Provider surface the tools execute against. */
 export type { GithubProviderLike }
@@ -90,7 +91,7 @@ function assertCleanPath(rawPath: string): string {
   if (cleaned.length === 0) return ''
   for (const seg of cleaned.split('/')) {
     if (seg.length === 0 || seg === '.' || seg === '..') {
-      throw new Error('path must not contain empty, ".", or ".." segments')
+      throw new GithubError('path must not contain empty, ".", or ".." segments', 'GITHUB_BAD_REQUEST')
     }
   }
   return cleaned
@@ -101,14 +102,14 @@ function assertCleanPath(rawPath: string): string {
  * positive bounded page numbers.
  */
 export function parseSearchArgs(args: { query: string; kind?: string; page?: number; perPage?: number }, maxPerPage: number): { query: string; kind: GithubSearchKind; page: number; perPage: number } {
-  if (args.query.trim().length === 0) throw new Error('query must be a non-empty string')
+  if (args.query.trim().length === 0) throw new GithubError('query must be a non-empty string', 'GITHUB_BAD_REQUEST')
   const kind = args.kind ?? 'repositories'
-  if (!SEARCH_KINDS.includes(kind as GithubSearchKind)) throw new Error('kind must be one of repositories, issues, code')
+  if (!SEARCH_KINDS.includes(kind as GithubSearchKind)) throw new GithubError('kind must be one of repositories, issues, code', 'GITHUB_BAD_REQUEST')
   const page = args.page ?? 1
   const perPage = args.perPage ?? GITHUB_SEARCH_DEFAULT_PER_PAGE
-  if (!Number.isInteger(page) || page < 1) throw new Error('page must be a positive integer')
-  if (!Number.isInteger(perPage) || perPage < 1) throw new Error('perPage must be a positive integer')
-  if (perPage > maxPerPage) throw new Error('perPage exceeds the maximum of ' + maxPerPage)
+  if (!Number.isInteger(page) || page < 1) throw new GithubError('page must be a positive integer', 'GITHUB_BAD_REQUEST')
+  if (!Number.isInteger(perPage) || perPage < 1) throw new GithubError('perPage must be a positive integer', 'GITHUB_BAD_REQUEST')
+  if (perPage > maxPerPage) throw new GithubError('perPage exceeds the maximum of ' + maxPerPage, 'GITHUB_BAD_REQUEST')
   return { query: args.query.trim(), kind: kind as GithubSearchKind, page, perPage }
 }
 
@@ -136,23 +137,23 @@ export function parseGetArgs(args: {
   perPage?: number
 } {
   const kind = args.kind as GithubGetKind
-  if (!GET_KINDS.includes(kind)) throw new Error('kind must be one of repo, issue, issue_comments, file, dir')
+  if (!GET_KINDS.includes(kind)) throw new GithubError('kind must be one of repo, issue, issue_comments, file, dir', 'GITHUB_BAD_REQUEST')
   const owner = args.owner.trim()
   const repo = args.repo.trim()
-  if (owner.length === 0) throw new Error('owner must be a non-empty string')
-  if (repo.length === 0) throw new Error('repo must be a non-empty string')
-  if (!NAME_PATTERN.test(owner) || owner === '.' || owner === '..') throw new Error('owner must contain only letters, digits, dots, dashes, and underscores ("." and ".." are forbidden)')
-  if (!NAME_PATTERN.test(repo) || repo === '.' || repo === '..') throw new Error('repo must contain only letters, digits, dots, dashes, and underscores ("." and ".." are forbidden)')
+  if (owner.length === 0) throw new GithubError('owner must be a non-empty string', 'GITHUB_BAD_REQUEST')
+  if (repo.length === 0) throw new GithubError('repo must be a non-empty string', 'GITHUB_BAD_REQUEST')
+  if (!NAME_PATTERN.test(owner) || owner === '.' || owner === '..') throw new GithubError('owner must contain only letters, digits, dots, dashes, and underscores ("." and ".." are forbidden)', 'GITHUB_BAD_REQUEST')
+  if (!NAME_PATTERN.test(repo) || repo === '.' || repo === '..') throw new GithubError('repo must contain only letters, digits, dots, dashes, and underscores ("." and ".." are forbidden)', 'GITHUB_BAD_REQUEST')
   if (kind === 'issue') {
-    if (args.number === undefined || !Number.isInteger(args.number) || args.number < 1) throw new Error('number must be a positive integer for kind issue')
+    if (args.number === undefined || !Number.isInteger(args.number) || args.number < 1) throw new GithubError('number must be a positive integer for kind issue', 'GITHUB_BAD_REQUEST')
     return { kind, owner, repo, number: args.number }
   }
   if (kind === 'issue_comments') {
-    if (args.number === undefined || !Number.isInteger(args.number) || args.number < 1) throw new Error('number must be a positive integer for kind issue_comments')
+    if (args.number === undefined || !Number.isInteger(args.number) || args.number < 1) throw new GithubError('number must be a positive integer for kind issue_comments', 'GITHUB_BAD_REQUEST')
     const page = args.page ?? 1
     const perPage = args.perPage ?? 20
-    if (!Number.isInteger(page) || page < 1) throw new Error('page must be a positive integer')
-    if (!Number.isInteger(perPage) || perPage < 1 || perPage > 50) throw new Error('perPage must be an integer between 1 and 50')
+    if (!Number.isInteger(page) || page < 1) throw new GithubError('page must be a positive integer', 'GITHUB_BAD_REQUEST')
+    if (!Number.isInteger(perPage) || perPage < 1 || perPage > 50) throw new GithubError('perPage must be an integer between 1 and 50', 'GITHUB_BAD_REQUEST')
     return { kind, owner, repo, number: args.number, page, perPage }
   }
   if (kind === 'dir') {
@@ -161,9 +162,9 @@ export function parseGetArgs(args: {
   }
   if (kind === 'file') {
     const raw = args.path === undefined ? '' : args.path.trim()
-    if (raw.length === 0) throw new Error('path must be a non-empty string for kind file')
+    if (raw.length === 0) throw new GithubError('path must be a non-empty string for kind file', 'GITHUB_BAD_REQUEST')
     const path = assertCleanPath(raw)
-    if (path.length === 0) throw new Error('path must be a non-empty string for kind file')
+    if (path.length === 0) throw new GithubError('path must be a non-empty string for kind file', 'GITHUB_BAD_REQUEST')
     return { kind, owner, repo, path, ...args.ref === undefined || args.ref.trim().length === 0 ? {} : { ref: args.ref.trim() } }
   }
   return { kind, owner, repo }

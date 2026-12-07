@@ -4,6 +4,24 @@
 GitHub Release 正文。因此**顶部那一节的标题必须正好等于 `package.json` 的 version**
 (例如 `## 0.1.4`),并且这一节要自带完整叙述 —— 正文会一直取到下一个 `## ` 为止。
 
+## 0.2.3
+
+(2026-12-07) **统一工具入口参数校验为结构化 `GITHUB_BAD_REQUEST`、修复 npm 线上首页默认展示中文页并全面同步双语文档**。
+
+### 修复与加固
+
+- **工具入口参数校验统一抛结构化 `GITHUB_BAD_REQUEST`**：`src/tools.ts` 中 `assertCleanPath`、`parseGetArgs` 与 `parseSearchArgs` 引入 `GithubError`，对非法 `owner` / `repo` / `path`（含 `.`、`..`、空段）及其他非法入参统一抛出 `new GithubError(..., 'GITHUB_BAD_REQUEST')`，与 `GithubApiProvider` 层保持完全一致，并新增工具入口端到端路径拦截与 `.code === 'GITHUB_BAD_REQUEST'` 回归测试。
+- **修复 npm 线上首页默认命中 `README.zh.md`**：将中文文档迁至 `docs/README.zh.md`（规避 npm-packlist 自动强制打包根目录 `README*` 导致 `readmeFilename` 选中中文页），从 `package.json` 的 `files` 中移除 `README.zh.md`，并将英文 `README.md` 顶部的中文文档与 Changelog 链接改为 GitHub 绝对 URL，确保 npm 包首页稳定展示英文 `README.md` 且全部链接可正常跳转。
+
+### 文档与测试同步
+
+- **同步中英文 README**：移除英文 `README.md` 残留的旧技能名 `plugin-web-github`，统一为单份 `plugin-tool-github`；补齐双语错误码表（新增 `GITHUB_RATE_LIMITED`、`GITHUB_BAD_REQUEST` 并修正 `GITHUB_BAD_RESPONSE` 仅对应 HTTP 2xx 非 JSON 响应的语义）；更新测试计数为 19 项并补齐兼容性表至 `0.2.3`（涵盖 `0.2.0-rc.2`）。
+- **防漂移断言**：单元测试自动校验 `package.json`、`CHANGELOG.md`、`SKILL.md` 版本一致，且核对双语 README 与 `package.json` 的打包清单不漂移。
+
+### 验证
+
+- `npm run typecheck`、`npm run build`、`npm test`（19/19）全部通过。
+
 ## 0.2.2
 
 (2026-12-07) **安全加固（阻断 `..` 路径穿越）、HTTP 429 与非 JSON 错误页语义保留、Search 1000 条上限与 `symlink`/`submodule` 支持**。
