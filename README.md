@@ -16,8 +16,8 @@ comments, or code.
 
 > Unofficial community plugin — not affiliated with DeepSeek or GitHub.
 >
-> **Harness compatibility**: **0.2.3** is verified on **DeepSeek Harness 0.2.0-rc.2**, **0.1.7-rc.2**, and
-> **0.1.6-alpha.2** from one build. The 0.1.0–0.2.x lines all work.
+> **Harness compatibility**: **0.2.4** is typechecked and tested offline against **DeepSeek Harness 0.3.0-alpha.1**, and verified on **0.2.2-rc.5**, **0.2.0-rc.2**, **0.1.7-rc.2**, and
+> **0.1.6-alpha.2** from one build. The 0.1.0–0.3.x lines all work.
 > Version map in [Compatibility](#compatibility).
 
 ## Install
@@ -139,11 +139,11 @@ Either way the agent consults the matching skill before calling the tools.
 
 ## Development
 
-Node 22 or newer:
+Node 24 or newer (DSH 0.3.0+ requires Node `^24.22.3 || >=26.13.1`):
 
 ```sh
 npm ci
-npm test          # 19 tests, fully offline (mocked HTTP)
+npm test          # 21 tests, fully offline (mocked HTTP)
 npm run typecheck # runs against the published DeepSeek Harness packages
 npm run build
 ```
@@ -165,17 +165,18 @@ upstream rc-stage publishing issue and disappears once upstream fixes the metada
 
 | Plugin | DeepSeek Harness | Notes |
 |---|---|---|
-| 0.2.3 | **0.2.0-rc.2**, 0.1.7-rc.2, 0.1.6-alpha.2 | Tool-entry `parseGetArgs` / `parseSearchArgs` emit structured `GITHUB_BAD_REQUEST`; English npm homepage (`readmeFilename`) and bilingual docs synchronized. |
-| 0.2.2 | **0.2.0-rc.2**, 0.1.7-rc.2, 0.1.6-alpha.2 | Path traversal blocking, HTTP 429 `GITHUB_RATE_LIMITED`, non-2xx HTML status preservation, 1000-result search cap, symlink/submodule & `Link`-header pagination. |
-| 0.2.1 | **0.2.0-rc.2**, 0.1.7-rc.2, 0.1.6-alpha.2 | Empty file fix, issue `#number` in search output, binary file protection, transient network retry. |
-| 0.2.0 | **0.2.0-rc.2**, 0.1.7-rc.2, 0.1.6-alpha.2 | Added `kind="code"`, `kind="dir"`, `kind="issue_comments"`, reverse-proxy `baseUrl` path prefix, 403 rate-limit headers, and consolidated single `plugin-tool-github` skill. |
-| 0.1.5–0.1.6 | **0.2.0-rc.2**, 0.1.7-rc.2 | Verified on DSH 0.2.0-rc.2 (official desktop runtime); added `GITHUB_TLS_UNTRUSTED` diagnostic. |
+| 0.2.4 | **0.3.0-alpha.1**, 0.2.2-rc.5, 0.2.0-rc.2, 0.1.7-rc.2, 0.1.6-alpha.2 | Declared `host: 'independent'` on both tools (verified via `setHosts` remote-host test), added `retirement` + `interpolate: false` on system prompt (verified on unload), removed unused `tsdown`, upgraded `devDependencies`/`peerDependencies` and both `ci.yml`/`release.yml` to `0.3.0-alpha.1` & Node 24 (21 tests). |
+| 0.2.3 | 0.2.0-rc.2, 0.1.7-rc.2, 0.1.6-alpha.2 | Tool-entry `parseGetArgs` / `parseSearchArgs` emit structured `GITHUB_BAD_REQUEST`; English npm homepage (`readmeFilename`) and bilingual docs synchronized. |
+| 0.2.2 | 0.2.0-rc.2, 0.1.7-rc.2, 0.1.6-alpha.2 | Path traversal blocking, HTTP 429 `GITHUB_RATE_LIMITED`, non-2xx HTML status preservation, 1000-result search cap, symlink/submodule & `Link`-header pagination. |
+| 0.2.1 | 0.2.0-rc.2, 0.1.7-rc.2, 0.1.6-alpha.2 | Empty file fix, issue `#number` in search output, binary file protection, transient network retry. |
+| 0.2.0 | 0.2.0-rc.2, 0.1.7-rc.2, 0.1.6-alpha.2 | Added `kind="code"`, `kind="dir"`, `kind="issue_comments"`, reverse-proxy `baseUrl` path prefix, 403 rate-limit headers, and consolidated single `plugin-tool-github` skill. |
+| 0.1.5–0.1.6 | 0.2.0-rc.2, 0.1.7-rc.2 | Verified on DSH 0.2.0-rc.2 (official desktop runtime); added `GITHUB_TLS_UNTRUSTED` diagnostic. |
 | 0.1.4 | 0.1.7-rc.2 | Verified; runtime unchanged. |
 | 0.1.3 | 0.1.6-alpha.2 | Verified; runtime unchanged (the plugin uses no typert codec API). |
 | 0.1.2 | 0.1.0 – 0.1.6 | Path encoding + ref-aware `htmlUrl`. |
 | 0.1.0–0.1.1 | 0.1.0 line | `github_search` / `github_get`. |
 
-Typecheck, build, and all 19 offline tests pass against `@deepseek-ai/*@0.2.0-rc.2`.
+Typecheck, build, and all 21 offline tests pass against `@deepseek-ai/*@0.3.0-alpha.1`.
 
 ## License
 

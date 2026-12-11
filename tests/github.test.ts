@@ -2,7 +2,9 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
-import ToolRuntime from '@deepseek-ai/dsh-tools'
+import ToolRuntime, { defineTool } from '@deepseek-ai/dsh-tools'
+import type { ToolDefinition, ToolRegistry } from '@deepseek-ai/dsh-tools'
+import { NativeToolRegistry } from '@deepseek-ai/dsh-tools/pipeline'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { GithubApiProvider, buildApiUrl, mapContentData, mapFileData, mapIssueCommentsData, mapIssueData, mapRepoData, mapSearchData, normalizeRepoPath } from '../src/provider.ts'
@@ -12,6 +14,65 @@ import * as plugin from '../src/index.ts'
 
 function jsonResponse(body: unknown, init: ResponseInit = {}): Response {
   return new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' }, ...init })
+}
+
+type AdmittedPromptState = {
+  sections: { name: string; order: number; text: string }[]
+  complete: boolean
+  needsRebuild: boolean
+}
+
+async function createTestContext(admitted?: WeakMap<object, AdmittedPromptState>): Promise<Context> {
+  const ctx = new Context()
+  ctx.provide('sessionProjections' as never)
+  ctx.set('sessionProjections' as never, {
+    register: async () => ({
+      stateOf: (session: object) => admitted?.get(session) ?? { sections: [], complete: false, needsRebuild: false },
+    }),
+  } as never)
+  await (ctx.plugin(SystemPrompt, {})).await()
+  await (ctx.plugin(ToolRuntime, {})).await()
+  ctx.tools.setRoot(new NativeToolRegistry())
+  return ctx
+}
+
+/** Minimal execution-host registry that binds every wrapped tool to a remote SSH target. */
+function createRemoteHostRegistry(hostId: string): ToolRegistry {
+  const sources = new Set<Pick<ToolRegistry, 'get' | 'getAll'>>()
+  const wrapped = new WeakMap<ToolDefinition, ToolDefinition>()
+  const wrap = (tool: ToolDefinition): ToolDefinition => {
+    let entry = wrapped.get(tool)
+    if (entry === undefined) {
+      entry = {
+        ...tool,
+        origin: tool,
+        resolveHost: () => ({ id: hostId as never }),
+      }
+      wrapped.set(tool, entry)
+    }
+    return entry
+  }
+  return {
+    register: () => () => {},
+    include(source) {
+      sources.add(source)
+      return () => { sources.delete(source) }
+    },
+    get(name, scope) {
+      for (const source of sources) {
+        const found = source.get(name, scope)
+        if (found !== undefined) return wrap(found)
+      }
+      return undefined
+    },
+    getAll(scope) {
+      const out: ToolDefinition[] = []
+      for (const source of sources) {
+        for (const def of source.getAll(scope)) out.push(wrap(def))
+      }
+      return out
+    },
+  }
 }
 
 afterEach(() => { vi.restoreAllMocks() })
@@ -105,17 +166,17 @@ describe('argument parsing and formatting', () => {
 
 describe('provider request handling', () => {
   it('sends headers and maps status classes', async () => {
-    const spy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(jsonResponse({ total_count: 0, items: [] }))
+    const spy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => jsonResponse({ total_count: 0, items: [] }))
     const provider = new GithubApiProvider({ token: 'tok' })
     await provider.search({ query: 'q', kind: 'repositories', page: 1, perPage: 10 })
     const headers = spy.mock.calls[0]?.[1]?.headers as Record<string, string>
     expect(headers.authorization).toBe('Bearer tok')
     expect(headers['user-agent']).toBe('dsh-github')
     vi.restoreAllMocks()
-    vi.spyOn(globalThis, 'fetch').mockResolvedValue(jsonResponse({ message: 'no' }, { status: 404 }))
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => jsonResponse({ message: 'no' }, { status: 404 }))
     await expect(new GithubApiProvider().repo({ owner: 'a', repo: 'b' })).rejects.toMatchObject({ code: 'GITHUB_NOT_FOUND' })
     vi.restoreAllMocks()
-    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('moved', { status: 301 }))
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response('moved', { status: 301 }))
     await expect(new GithubApiProvider().repo({ owner: 'a', repo: 'b' })).rejects.toMatchObject({ code: 'GITHUB_REDIRECT_REFUSED' })
   })
 
@@ -136,7 +197,7 @@ describe('provider request handling', () => {
   it('preserves baseUrl path prefixes and surfaces 403 rate-limit headers', async () => {
     expect(buildApiUrl('https://gh-proxy.com/https://api.github.com/', '/repos/a/b', { ref: 'main' }).toString())
       .toBe('https://gh-proxy.com/https://api.github.com/repos/a/b?ref=main')
-    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({ message: 'API rate limit exceeded' }), {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(JSON.stringify({ message: 'API rate limit exceeded' }), {
       status: 403,
       headers: {
         'content-type': 'application/json',
@@ -149,16 +210,70 @@ describe('provider request handling', () => {
 })
 
 describe('plugin composition', () => {
-  it('registers both tools and executes end to end', async () => {
-    const ctx = new Context()
-    await (ctx.plugin(SystemPrompt, {})).await()
-    await (ctx.plugin(ToolRuntime, {})).await()
-    vi.spyOn(globalThis, 'fetch').mockResolvedValue(jsonResponse({ total_count: 1, items: [{ full_name: 'a/b', html_url: 'https://github.com/a/b', owner: { login: 'a' }, stargazers_count: 1 }] }))
+  it('registers both tools as host-independent and executes end to end', async () => {
+    const ctx = await createTestContext()
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => jsonResponse({ total_count: 1, items: [{ full_name: 'a/b', html_url: 'https://github.com/a/b', owner: { login: 'a' }, stargazers_count: 1 }] }))
     await (ctx.plugin(plugin, {})).await()
-    const names = ctx.tools.schemas().map(s => s.name)
-    expect(names).toEqual(['github_search', 'github_get'])
-    const result = await ctx.tools.execute({ signal: new AbortController().signal, callId: 'c1' as never, name: 'github_search', arguments: { query: 'q' } })
-    expect(result.isError).toBe(false)
+    const registered = ctx.tools.getAll()
+    expect(registered.map(t => t.name)).toEqual(['github_search', 'github_get'])
+    expect(registered.every(t => t.host === 'independent')).toBe(true)
+    const batch = await ctx.tools.execute({
+      signal: new AbortController().signal,
+      calls: [{ type: 'tool-call', id: 'c1' as never, name: 'github_search', arguments: JSON.stringify({ query: 'q' }) }],
+    })
+    expect(batch.results[0]?.result.isError).toBe(false)
+  })
+
+  it('renders tool:github system prompt with interpolate=false and emits retirement notice on plugin unload', async () => {
+    const admitted = new WeakMap<object, AdmittedPromptState>()
+    const ctx = await createTestContext(admitted)
+    const session = {} as never
+    const fork = ctx.plugin(plugin, {})
+    await fork.await()
+
+    const before = await ctx.systemPrompt.assemble({ session })
+    const section = before.sections.find(s => s.name === 'tool:github')
+    expect(section).toBeDefined()
+    expect(section?.order).toBe(112)
+    expect(section?.interpolate).toBe(false)
+    expect(section?.text).toContain('github_search')
+
+    admitted.set(session, {
+      sections: [{ name: section!.name, order: section!.order, text: section!.text }],
+      complete: false,
+      needsRebuild: false,
+    })
+
+    await fork.dispose()
+    const after = await ctx.systemPrompt.assemble({ session })
+    const retired = after.sections.find(s => s.name === 'tool:github')
+    expect(retired?.retire).toBe(true)
+    expect(retired?.text).toBe('The GitHub tools are no longer available. Their guidance no longer applies.')
+  })
+
+  it('executes host-independent tools through a remote execution host registry without HOST_UNSUPPORTED', async () => {
+    const ctx = await createTestContext()
+    ctx.tools.setHosts(createRemoteHostRegistry('ssh:remote-box'))
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => jsonResponse({ total_count: 1, items: [{ full_name: 'a/b', html_url: 'https://github.com/a/b', owner: { login: 'a' }, stargazers_count: 1 }] }))
+    await (ctx.plugin(plugin, {})).await()
+    ctx.tools.register(defineTool({
+      name: 'local_only_probe',
+      description: 'control tool without host mode',
+      parameters: {},
+      output: { schema: { type: 'object', additionalProperties: false, properties: { ok: { type: 'boolean', required: true } } }, render: () => [{ type: 'text', text: 'ok' }] },
+      async execute() { return { ok: true } },
+    }))
+
+    const batch = await ctx.tools.execute({
+      signal: new AbortController().signal,
+      calls: [
+        { type: 'tool-call', id: 'c-remote-ok' as never, name: 'github_search', arguments: JSON.stringify({ query: 'q' }) },
+        { type: 'tool-call', id: 'c-remote-deny' as never, name: 'local_only_probe', arguments: '{}' },
+      ],
+    })
+    expect(batch.results[0]?.result.isError).toBe(false)
+    expect(batch.results[1]?.result.isError).toBe(true)
+    expect(batch.results[1]?.result.isError && batch.results[1].result.error.info?.code).toBe('HOST_UNSUPPORTED')
   })
 })
 
@@ -244,23 +359,24 @@ describe('v0.2.2 audit regressions', () => {
   })
 
   it('rejects path traversal at the github_get tool entry without issuing any HTTP request', async () => {
-    const ctx = new Context()
-    await (ctx.plugin(SystemPrompt, {})).await()
-    await (ctx.plugin(ToolRuntime, {})).await()
+    const ctx = await createTestContext()
     const fetchSpy = vi.spyOn(globalThis, 'fetch')
     await (ctx.plugin(plugin, {})).await()
-    const result = await ctx.tools.execute({
+    const batch = await ctx.tools.execute({
       signal: new AbortController().signal,
-      callId: 'c-bad-path' as never,
-      name: 'github_get',
-      arguments: { kind: 'file', owner: 'octocat', repo: 'Hello-World', path: '../secret' },
+      calls: [{
+        type: 'tool-call',
+        id: 'c-bad-path' as never,
+        name: 'github_get',
+        arguments: JSON.stringify({ kind: 'file', owner: 'octocat', repo: 'Hello-World', path: '../secret' }),
+      }],
     })
-    expect(result.isError).toBe(true)
+    expect(batch.results[0]?.result.isError).toBe(true)
     expect(fetchSpy).not.toHaveBeenCalled()
   })
 
   it('maps HTTP 429 secondary rate limit with retry-after and preserves HTML 404/502 status semantics (G-1, G-2)', async () => {
-    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({ message: 'You have exceeded a secondary rate limit' }), {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(JSON.stringify({ message: 'You have exceeded a secondary rate limit' }), {
       status: 429,
       headers: { 'content-type': 'application/json', 'retry-after': '60' },
     }))
@@ -271,14 +387,14 @@ describe('v0.2.2 audit regressions', () => {
     })
     vi.restoreAllMocks()
 
-    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('<html><body>404 Not Found</body></html>', { status: 404 }))
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response('<html><body>404 Not Found</body></html>', { status: 404 }))
     await expect(new GithubApiProvider().repo({ owner: 'a', repo: 'b' })).rejects.toMatchObject({
       code: 'GITHUB_NOT_FOUND',
       statusCode: 404,
     })
     vi.restoreAllMocks()
 
-    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('<html>502 Bad Gateway</html>', { status: 502 }))
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response('<html>502 Bad Gateway</html>', { status: 502 }))
     await expect(new GithubApiProvider().repo({ owner: 'a', repo: 'b' })).rejects.toMatchObject({
       code: 'GITHUB_API_ERROR',
       statusCode: 502,
@@ -332,6 +448,8 @@ describe('v0.2.2 audit regressions', () => {
     const skill = readFileSync(join(root, 'skills', 'plugin-tool-github', 'SKILL.md'), 'utf8')
     const readmeEn = readFileSync(join(root, 'README.md'), 'utf8')
     const readmeZh = readFileSync(join(root, 'docs', 'README.zh.md'), 'utf8')
+    const ciYml = readFileSync(join(root, '.github', 'workflows', 'ci.yml'), 'utf8')
+    const releaseYml = readFileSync(join(root, '.github', 'workflows', 'release.yml'), 'utf8')
     const firstSection = /^##\s+([^\s]+)/m.exec(changelog)?.[1]
     expect(firstSection).toBe(pkg.version)
     expect(skill).toContain(pkg.version)
@@ -343,5 +461,7 @@ describe('v0.2.2 audit regressions', () => {
     expect(readmeEn).toContain('GITHUB_BAD_REQUEST')
     expect(readmeZh).toContain('GITHUB_RATE_LIMITED')
     expect(readmeZh).toContain('GITHUB_BAD_REQUEST')
+    expect(ciYml).toContain('node-version: 24')
+    expect(releaseYml).toContain('node-version: 24')
   })
 })

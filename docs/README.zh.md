@@ -16,8 +16,8 @@
 
 > 非官方社区插件，与 DeepSeek、GitHub 官方均无关。
 >
-> **Harness 兼容性**：**0.2.3** 已在 **DeepSeek Harness 0.2.0-rc.2**、**0.1.7-rc.2** 与
-> **0.1.6-alpha.2** 上验证，同一份构建兼容 0.1.0–0.2.x 全线。
+> **Harness 兼容性**：**0.2.4** 已针对 **DeepSeek Harness 0.3.0-alpha.1** 完成类型检查与全量离线测试，并已在 **0.2.2-rc.5**、**0.2.0-rc.2**、**0.1.7-rc.2** 与
+> **0.1.6-alpha.2** 上验证，同一份构建兼容 0.1.0–0.3.x 全线。
 > 版本对照见[兼容性](#兼容性)。
 
 ## 安装
@@ -135,11 +135,11 @@ cp -r node_modules/dsh-plugin-github/skills/* ~/.dsh/skills/
 
 ## 开发
 
-需要 Node 22 或更新：
+需要 Node 24 或更新（DSH 0.3.0+ 要求 Node `^24.22.3 || >=26.13.1`）：
 
 ```sh
 npm ci
-npm test          # 19 项，完全离线（HTTP 全部 mock）
+npm test          # 21 项，完全离线（HTTP 全部 mock）
 npm run typecheck # 针对已发布的 DeepSeek Harness 包执行
 npm run build
 ```
@@ -160,17 +160,18 @@ lockfile 已锁定可用版本。这是上游 rc 阶段的发布问题，上游�
 
 | 插件版本 | DeepSeek Harness | 说明 |
 |---|---|---|
-| 0.2.3 | **0.2.0-rc.2**、0.1.7-rc.2、0.1.6-alpha.2 | 工具入口 `parseGetArgs` / `parseSearchArgs` 统一抛出结构化 `GITHUB_BAD_REQUEST`；修复 npm 默认展示中文页问题并全面同步中英文文档。 |
-| 0.2.2 | **0.2.0-rc.2**、0.1.7-rc.2、0.1.6-alpha.2 | 阻断路径穿越、新增 HTTP 429 `GITHUB_RATE_LIMITED`、非 2xx HTML 错误页保留状态语义、Search 1000 条硬上限、symlink/submodule 与 `Link` 头分页。 |
-| 0.2.1 | **0.2.0-rc.2**、0.1.7-rc.2、0.1.6-alpha.2 | 修复空文件误报与 Issue 搜索缺编号，新增二进制保护与瞬断自动重试。 |
-| 0.2.0 | **0.2.0-rc.2**、0.1.7-rc.2、0.1.6-alpha.2 | 新增代码搜索（`code`）、目录列表（`dir`）、Issue 评论（`issue_comments`）、反代路径前缀、403 限流头透出，并合并精简为单份 `plugin-tool-github` 技能。 |
-| 0.1.5–0.1.6 | **0.2.0-rc.2**、0.1.7-rc.2 | 在 DSH 0.2.0-rc.2（官方桌面端内置运行时）上验证通过；新增 `GITHUB_TLS_UNTRUSTED` 诊断。 |
+| 0.2.4 | **0.3.0-alpha.1**、0.2.2-rc.5、0.2.0-rc.2、0.1.7-rc.2、0.1.6-alpha.2 | 两个工具声明 `host: 'independent'`（补齐 `setHosts` 远端主机测试）、系统提示词补充 `retirement` 与 `interpolate: false`（补齐卸载退役测试）、移除未使用依赖 `tsdown`、升级依赖及 `ci.yml`/`release.yml` 至 `0.3.0-alpha.1` 与 Node 24（共 21 项单测）。 |
+| 0.2.3 | 0.2.0-rc.2、0.1.7-rc.2、0.1.6-alpha.2 | 工具入口 `parseGetArgs` / `parseSearchArgs` 统一抛出结构化 `GITHUB_BAD_REQUEST`；修复 npm 默认展示中文页问题并全面同步中英文文档。 |
+| 0.2.2 | 0.2.0-rc.2、0.1.7-rc.2、0.1.6-alpha.2 | 阻断路径穿越、新增 HTTP 429 `GITHUB_RATE_LIMITED`、非 2xx HTML 错误页保留状态语义、Search 1000 条硬上限、symlink/submodule 与 `Link` 头分页。 |
+| 0.2.1 | 0.2.0-rc.2、0.1.7-rc.2、0.1.6-alpha.2 | 修复空文件误报与 Issue 搜索缺编号，新增二进制保护与瞬断自动重试。 |
+| 0.2.0 | 0.2.0-rc.2、0.1.7-rc.2、0.1.6-alpha.2 | 新增代码搜索（`code`）、目录列表（`dir`）、Issue 评论（`issue_comments`）、反代路径前缀、403 限流头透出，并合并精简为单份 `plugin-tool-github` 技能。 |
+| 0.1.5–0.1.6 | 0.2.0-rc.2、0.1.7-rc.2 | 在 DSH 0.2.0-rc.2（官方桌面端内置运行时）上验证通过；新增 `GITHUB_TLS_UNTRUSTED` 诊断。 |
 | 0.1.4 | 0.1.7-rc.2 | 已验证，运行时代码无需改动。 |
 | 0.1.3 | 0.1.6-alpha.2 | 已验证，运行时代码无需改动（本插件不使用 typert codec API）。 |
 | 0.1.2 | 0.1.0 – 0.1.6 | 路径编码 + ref 感知的 `htmlUrl`。 |
 | 0.1.0–0.1.1 | 0.1.0 线 | `github_search` / `github_get`。 |
 
-typecheck、build 与全部 19 项离线测试针对 `@deepseek-ai/*@0.2.0-rc.2` 通过。
+typecheck、build 与全部 21 项离线测试针对 `@deepseek-ai/*@0.3.0-alpha.1` 通过。
 
 ## 许可证
 

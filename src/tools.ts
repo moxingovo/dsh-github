@@ -305,6 +305,7 @@ export function formatFileOutput(output: GithubFileOutput): string {
 export function applyGithubSearchTool(ctx: Context, service: GithubProviderLike, maxPerPage: number, timeoutMs: number): void {
   ctx.tools.register(defineTool({
     name: 'github_search',
+    host: 'independent',
     description: 'Search GitHub repositories, issues/PRs, or code (code search requires GITHUB_TOKEN) by query using native GitHub search syntax. Returns hits with URL, description, author, and counts. Use github_get for full details.',
     parameters: {
       query: { type: 'string', required: true, description: 'The GitHub search query.' },
@@ -364,6 +365,7 @@ export function applyGithubSearchTool(ctx: Context, service: GithubProviderLike,
 export function applyGithubGetTool(ctx: Context, service: GithubProviderLike, maxChars: number, timeoutMs: number): void {
   ctx.tools.register(defineTool({
     name: 'github_get',
+    host: 'independent',
     description: 'Fetch one GitHub resource: repository metadata (kind repo), issue/PR body (kind issue, requires number), issue/PR comments (kind issue_comments, requires number), decoded file content (kind file, requires path; auto-lists if path is a directory), or directory listing (kind dir, optional path).',
     parameters: {
       kind: { type: 'string', required: true, enum: [...GET_KINDS], description: 'repo, issue, issue_comments, file, or dir.' },

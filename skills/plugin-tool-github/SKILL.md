@@ -5,7 +5,7 @@ description: Use before calling github_search or github_get — search GitHub re
 
 # GitHub 工具套件使用与排查指南（plugin-tool-github）
 
-插件版本：0.2.3（独立插件 `dsh-plugin-github`，已在 DeepSeek Harness 0.2.0-rc.2 / 0.1.7-rc.2 / 0.1.6-alpha.2 上验证）。
+插件版本：0.2.4（独立插件 `dsh-plugin-github`，已针对 DeepSeek Harness 0.3.0-alpha.1 完成类型与离线测试，并在 0.2.2-rc.5 / 0.2.0-rc.2 / 0.1.7-rc.2 / 0.1.6-alpha.2 上验证）。
 
 ## 工具总览（2 个只读工具）
 

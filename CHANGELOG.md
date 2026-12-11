@@ -4,6 +4,21 @@
 GitHub Release 正文。因此**顶部那一节的标题必须正好等于 `package.json` 的 version**
 (例如 `## 0.1.4`),并且这一节要自带完整叙述 —— 正文会一直取到下一个 `## ` 为止。
 
+## 0.2.4
+
+(2026-12-12) **适配 DeepSeek Harness v0.3.0-alpha.1（执行主机声明、系统提示词退役文案与可组合工具注册表测试桩）并收口工程与测试规范**。
+
+### DSH v0.3.0-alpha.1 适配
+
+- **声明 `github_search` 与 `github_get` 为 `host: 'independent'`**：在 `src/tools.ts` 中补充 `host: 'independent'`，兼容 `v0.3.0-alpha.1` 的远端 SSH 执行主机（`exec-host`），避免在远端主机工作区调用网络检索工具时被拒绝（`HOST_UNSUPPORTED`）；旧版 0.1.x–0.2.x 宿主忽略该字段，保持单包全线兼容。
+- **系统提示词补充 `retirement` 与 `interpolate: false`**：`src/index.ts` 的 `ctx.systemPrompt.section()` 新增 `retirement` 退役通知文案并显式声明 `interpolate: false`，插件热禁用或卸载时向已有会话发出清晰退役通知，并避免后续文案意外触发 0.3.0 严格模板插值校验。
+- **升级依赖、测试桩与 CI/Release 工作流**：`devDependencies` 与锁文件升级至 `@deepseek-ai/*@0.3.0-alpha.1`、`@deepseek-ai/cordis@~4.2.0-alpha.4`、`@deepseek-ai/schemastery@~3.20.0-alpha.4`；`peerDependencies` 兼容 prerelease 版本；测试桩迁移至 `NativeToolRegistry`（`ctx.tools.setRoot` / `getAll` / 批处理 `execute`）与 `sessionProjections`；`ci.yml` 与 `release.yml` 统一升级至 Node 24，新增 `.gitattributes` 统一 LF 行尾。
+
+### 工程清理与验证
+
+- **清理冗余开发依赖与测试 Mock**：移除 `package.json` 与 `package-lock.json` 中未使用的 `tsdown`（实际构建由 `tsc -p tsconfig.json` 完成）；测试中全部 `mockResolvedValue` 替换为每次返回新 `Response` 的 `mockImplementation`。
+- 离线单测扩充至 21 项（新增 `retirement` 卸载退役通知与 `ctx.tools.setHosts()` 远端主机跳过 `HOST_UNSUPPORTED` 回归测试），`npm run typecheck`、`npm run build`、`npm test`（21/21）全部通过。
+
 ## 0.2.3
 
 (2026-12-07) **统一工具入口参数校验为结构化 `GITHUB_BAD_REQUEST`、修复 npm 线上首页默认展示中文页并全面同步双语文档**。

@@ -131,7 +131,9 @@ export function apply(ctx: Context, config: Config): void {
   ctx.systemPrompt.section({
     name: 'tool:github',
     order: 112,
+    interpolate: false,
     text: GUIDANCE,
+    retirement: 'The GitHub tools are no longer available. Their guidance no longer applies.',
   })
   applyGithubSearchTool(ctx, provider, resolved.searchMaxPerPage, resolved.timeoutMs)
   applyGithubGetTool(ctx, provider, resolved.fileMaxChars, resolved.timeoutMs)
