@@ -18,7 +18,7 @@
 ## 1. 改版本号与同步文档（顺序不能颠倒）
 
 1. 更新 `package.json` 的 `version`（可用 `npm version <x.y.z> --no-git-tag-version` 同步 `package-lock.json`）。
-2. 在 `CHANGELOG.md` **顶部**新增一节，标题必须严格等于 `## <version>`（例如 `## 0.2.5`），供 Release CI 截取正文。
+2. 在 `CHANGELOG.md` **顶部**新增一节，标题必须严格等于 `## <version>`（例如 `## 0.2.6`），供 Release CI 截取正文。
 3. 同步更新 `skills/plugin-tool-github/SKILL.md`、`README.md` 与 `docs/README.zh.md` 中的版本号、测试条数、工具清单与错误码表。
 
 ## 2. 本地验证与 Pre-Tag 门禁
@@ -30,7 +30,7 @@ git fetch origin --tags
 npm ci --registry=https://registry.npmjs.org/
 npm run typecheck   # 覆盖 src/ 与 tests/
 npm run build       # 产物输出至 lib/，随提交一起更新
-npm test            # 27 项离线测试（HTTP 全部 mock）
+npm test            # 32 项离线测试（HTTP 全部 mock）
 
 # 提前校验 npm 登录状态与真实打包清单（防止先推 Tag 后发包失败）
 npm whoami --registry=https://registry.npmjs.org/
@@ -46,10 +46,10 @@ cd path/to/dsh-github
 git status --short
 git add src lib tests skills docs package.json package-lock.json tsconfig.typecheck.json cordis.patch.yml CHANGELOG.md README.md RELEASE.md
 git diff --cached --stat
-git commit -m "release: v0.2.5 — <一句话说明>"
-git tag v0.2.5
+git commit -m "release: v0.2.6 — <一句话说明>"
+git tag v0.2.6
 git push origin main
-git push origin v0.2.5
+git push origin v0.2.6
 ```
 
 推上去之后 `.github/workflows/release.yml` 会依次执行 `npm ci`、`npm test`、`npm run typecheck`、`npm run build`、`npm pack` 并按 `CHANGELOG.md` 首节创建带 `.tgz` 附件的 GitHub Release。
@@ -78,7 +78,7 @@ npm pack --registry=https://registry.npmjs.org/   # 产出 dsh-plugin-github-<ve
 **About**（上限 350 字符）：
 
 > Unofficial DeepSeek Harness plugin: GitHub repo/issue/code search plus repo, issue, comments,
-> dir and file reading tools (github_search / github_get). Anonymous by default, optional read-only token.
+> dir, file and release reading tools (github_search / github_get). Anonymous by default, optional read-only token.
 > 非官方社区插件。
 
 **Topics**：`ai-agent` `deepseek` `deepseek-harness` `dsh-plugin` `github` `github-api` `llm-tools`
@@ -88,4 +88,5 @@ npm pack --registry=https://registry.npmjs.org/   # 产出 dsh-plugin-github-<ve
 - `0.1.0`–`0.1.6`：基础检索与读取工具、路径编码、TLS 中间层诊断。
 - `0.2.0`–`0.2.3`：代码搜索、目录与评论读取、反代前缀、路径穿越阻断、429 限流与英文首页防呆。
 - `0.2.4`–`0.2.5`：DeepSeek Harness `v0.3.0-alpha.1` 适配（`host: 'independent'`、`retirement`、`engines.dsh`、`HarnessError` + `[CODE]` 贯通、全仓含测试类型检查与边界加固）。
+- `0.2.6`：`github_get` 新增 `releases` / `release` 只读能力（UTC 时间戳、`Link` 分页、tag 路径穿越防护）与 Skill 越界回退规范。
 - 两个工具的参数/返回结构是对模型与用户的契约，改动时 `skills/plugin-tool-github/SKILL.md`、`README.md`、`docs/README.zh.md` 与 `tests/` 须同步更新。

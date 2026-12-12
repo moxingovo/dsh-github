@@ -4,6 +4,20 @@
 GitHub Release 正文。因此**顶部那一节的标题必须正好等于 `package.json` 的 version**
 (例如 `## 0.1.4`),并且这一节要自带完整叙述 —— 正文会一直取到下一个 `## ` 为止。
 
+## 0.2.6
+
+(2026-12-13) **`github_get` 新增 `releases` / `release` 只读能力（复用认证与限流保护）并补齐 Skill 越界回退规范**。
+
+### 新增能力
+
+- **`github_get` 新增 `kind="releases"`**：分页拉取仓库 Release 列表（倒序、含 pre-release，默认 `perPage=10`、上限 50），复用 HTTP `Link` 头分页判定，渲染精确 UTC 时间戳（`YYYY-MM-DD HH:mm UTC`）、发布状态、摘要与字符预算截断提示。
+- **`github_get` 新增 `kind="release"`**：按可选 `tag` 读取单条 Release 完整说明与资产清单（省略 `tag` 时请求 `/releases/latest`）；`normalizeReleaseTag` 在工具入口与 Provider 双层阻断空段、`.`、`..` 路径穿越并逐段编码（兼容含 `/` 或 `#` 的标签）。
+- **系统提示词与 Skill 同步强化**：`tool:github` 提示词与 `skills/plugin-tool-github/SKILL.md` 补齐 `releases` / `release` 调用流程，明确列出未覆盖资源（`tags`、`commits`、`compare`、PR diff）的回退策略并严禁匿名裸连 `api.github.com` 触发 60 次/小时共享 IP 限流。
+
+### 工程与测试
+
+- 离线单测扩充至 32 项（覆盖 `mapReleaseData` / `mapReleasesData`、`Link` 头分页、`normalizeReleaseTag` 路径穿越拦截、`provider.releases()` / `release()` 路由、UTC 渲染与字符预算截断、以及 `ctx.tools.execute()` 端到端回归），同步双语 README 与防漂移校验。
+
 ## 0.2.5
 
 (2026-12-12) **全面收口 DeepSeek Harness v0.3.0-alpha.1 兼容契约（`engines.dsh`、`HarnessError` 错误贯通、`SECTION_ORDERS` 对齐）与 Provider/工具边界加固**。

@@ -10,7 +10,7 @@ import z from '@deepseek-ai/schemastery'
 import { GithubApiProvider, GITHUB_DEFAULT_BASE_URL, GITHUB_DEFAULT_REQUEST_TIMEOUT_MS, GITHUB_DEFAULT_USER_AGENT, GITHUB_SEARCH_MAX_PER_PAGE } from './provider.ts'
 import { applyGithubGetTool, applyGithubSearchTool, GITHUB_FILE_MAX_CHARS } from './tools.ts'
 
-export { GithubApiProvider, GITHUB_DEFAULT_BASE_URL, GITHUB_DEFAULT_REQUEST_TIMEOUT_MS, GITHUB_DEFAULT_USER_AGENT, GITHUB_PROVIDER_ID, GITHUB_SEARCH_MAX_PER_PAGE, GITHUB_SEARCH_RESULT_CAP, assertSafeRepoSegment, buildApiUrl, mapContentData, mapFileData, mapIssueCommentsData, mapIssueData, mapRepoData, mapSearchData, normalizeRepoPath } from './provider.ts'
+export { GithubApiProvider, GITHUB_DEFAULT_BASE_URL, GITHUB_DEFAULT_REQUEST_TIMEOUT_MS, GITHUB_DEFAULT_USER_AGENT, GITHUB_PROVIDER_ID, GITHUB_SEARCH_MAX_PER_PAGE, GITHUB_SEARCH_RESULT_CAP, assertSafeRepoSegment, buildApiUrl, mapContentData, mapFileData, mapIssueCommentsData, mapIssueData, mapReleaseData, mapReleasesData, mapRepoData, mapSearchData, normalizeReleaseTag, normalizeRepoPath } from './provider.ts'
 export type { GithubApiProviderOptions } from './provider.ts'
 export { GithubError } from './types.ts'
 export type {
@@ -22,6 +22,9 @@ export type {
   GithubIssueCommentsResult,
   GithubIssueDetail,
   GithubProviderLike,
+  GithubReleaseAsset,
+  GithubReleaseDetail,
+  GithubReleasesResult,
   GithubRepoDetail,
   GithubSearchItem,
   GithubSearchKind,
@@ -31,6 +34,9 @@ export type {
 export {
   GITHUB_COMMENTS_MAX_CHARS,
   GITHUB_FILE_MAX_CHARS,
+  GITHUB_RELEASES_DEFAULT_PER_PAGE,
+  GITHUB_RELEASES_MAX_CHARS,
+  GITHUB_RELEASE_MAX_CHARS,
   GITHUB_SEARCH_DEFAULT_PER_PAGE,
   applyGithubGetTool,
   applyGithubSearchTool,
@@ -38,6 +44,8 @@ export {
   formatFileOutput,
   formatIssueCommentsOutput,
   formatIssueOutput,
+  formatReleaseOutput,
+  formatReleasesOutput,
   formatRepoOutput,
   formatSearchOutput,
   githubFileOutput,
@@ -102,7 +110,7 @@ function configured(value: string | undefined): string | undefined {
 }
 
 /** The model-facing guidance registered with the system prompt. */
-const GUIDANCE = 'Use github_search to find GitHub repositories, issues/PRs, or code (requires token); follow up with github_get to read one repository, issue, issue_comments, dir, or file in full. Cite the GitHub URL as a markdown link when you use its content.'
+const GUIDANCE = 'Use github_search to find GitHub repositories, issues/PRs, or code (requires token); follow up with github_get to read one repository, issue, issue_comments, dir, file, releases list, or release detail in full. Cite the GitHub URL as a markdown link when you use its content.'
 
 /**
  * Register both GitHub tools and the system prompt section against a

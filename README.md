@@ -8,7 +8,7 @@ After install the agent gains two tools:
 - `github_search` — find repositories, issues/PRs, and code (`code` requires a token) with native GitHub search syntax
   (e.g. `repo:vercel/next.js is:issue`, `agent harness language:typescript`).
 - `github_get` — read one resource in full: repository metadata (`repo`), an issue or pull-request body (`issue`),
-  paginated issue/PR comments (`issue_comments`), directory listings (`dir`), or a decoded file (`file`, optionally at a specific branch or tag; auto-lists when a path is a directory).
+  paginated issue/PR comments (`issue_comments`), directory listings (`dir`), a decoded file (`file`, optionally at a specific branch or tag; auto-lists when a path is a directory), paginated releases (`releases`, newest first including pre-releases), or one release detail (`release`, by `tag` or latest stable release).
 
 Anonymous by default (60 requests per hour per IP). Set a read-only fine-grained token to unlock code
 search and raise the limit to 5000 per hour. Read-only by design: the plugin never creates issues,
@@ -16,7 +16,7 @@ comments, or code.
 
 > Unofficial community plugin — not affiliated with DeepSeek or GitHub.
 >
-> **Harness compatibility**: **0.2.5** is typechecked (including `tests/`) and tested offline against **DeepSeek Harness 0.3.0-alpha.1**, declaring `engines.dsh: ">=0.1.0-0 <0.4.0-0"` for the 0.1.0–0.3.x range. Earlier releases in this line were live-verified on **0.2.2-rc.5**, **0.2.0-rc.2**, **0.1.7-rc.2**, and **0.1.6-alpha.2**.
+> **Harness compatibility**: **0.2.6** is typechecked (including `tests/`) and tested offline against **DeepSeek Harness 0.3.0-alpha.1**, declaring `engines.dsh: ">=0.1.0-0 <0.4.0-0"` for the 0.1.0–0.3.x range. Earlier releases in this line were live-verified on **0.2.2-rc.5**, **0.2.0-rc.2**, **0.1.7-rc.2**, and **0.1.6-alpha.2**.
 > Version map in [Compatibility](#compatibility).
 
 ## Install
@@ -79,8 +79,8 @@ service key (an earlier in-tree line did — see [Compatibility](#compatibility)
 ## Tools and error codes
 
 `github_search` takes `query` (required), `kind` (`repositories` default, `issues` — which includes
-pull requests, or `code` — requires token), `page`, and `perPage` (defaults to `min(10, searchMaxPerPage)`, capped by `searchMaxPerPage`, default 30, API max 100). `github_get` takes `kind` (`repo` | `issue` | `issue_comments` | `file` | `dir`),
-`owner`, `repo`, plus `number` for `issue`/`issue_comments` (with optional `page`/`perPage`), and `path` (required for `file`, optional for `dir`, with optional `ref`). File paths are
+pull requests, or `code` — requires token), `page`, and `perPage` (defaults to `min(10, searchMaxPerPage)`, capped by `searchMaxPerPage`, default 30, API max 100). `github_get` takes `kind` (`repo` | `issue` | `issue_comments` | `file` | `dir` | `releases` | `release`),
+`owner`, `repo`, plus `number` for `issue`/`issue_comments` (with optional `page`/`perPage`), `path` (required for `file`, optional for `dir`, with optional `ref`), `page`/`perPage` for `releases` (default 10, max 50), and optional `tag` for `release` (omitting `tag` — or passing a blank one — fetches the latest non-prerelease release). File paths and release tags are
 percent-encoded segment by segment, so spaces, non-ASCII names and `#`/`?` work; with `ref` the returned
 `htmlUrl` points at that revision rather than HEAD.
 
@@ -91,8 +91,8 @@ Tools fail with structured errors carrying these codes:
 | `GITHUB_UNAUTHORIZED` | 401 — needs a token (typically code search). |
 | `GITHUB_FORBIDDEN` | 403 — rate limit or insufficient permissions (surfaces `x-ratelimit-remaining` and reset time). |
 | `GITHUB_RATE_LIMITED` | 429 — secondary rate limit (surfaces `retry-after` and rate-limit headers). |
-| `GITHUB_NOT_FOUND` | 404 — repository, issue or path does not exist. |
-| `GITHUB_BAD_REQUEST` | Invalid arguments (e.g. bad numeric params, `dir` pointing at a file) or blocked path traversal (`.`, `..`, or empty path segments in `owner`/`repo`/`path`). |
+| `GITHUB_NOT_FOUND` | 404 — repository, issue, path, or release tag does not exist (also returned by `kind="release"` without `tag` when a repo has only pre-releases; fall back to `kind="releases"`). |
+| `GITHUB_BAD_REQUEST` | Invalid arguments (e.g. bad numeric params, `dir` pointing at a file) or blocked path traversal (`.`, `..`, or empty path segments in `owner`/`repo`/`path`/`tag`). |
 | `GITHUB_API_ERROR` | 422 unprocessable request (e.g. invalid search syntax), or another non-2xx status (including reverse-proxy HTML error pages). |
 | `GITHUB_BAD_RESPONSE` | HTTP 2xx response whose body is not valid JSON (e.g. misconfigured reverse-proxy HTML page). |
 | `GITHUB_REDIRECT_REFUSED` | A redirect was refused — the credential-safety guard. |
@@ -142,7 +142,7 @@ Node 24 or newer (DSH 0.3.0+ requires Node `^24.22.3 || >=26.13.1`):
 
 ```sh
 npm ci
-npm test          # 27 tests, fully offline (mocked HTTP)
+npm test          # 32 tests, fully offline (mocked HTTP)
 npm run typecheck # runs against the published DeepSeek Harness packages (src/ + tests/)
 npm run build
 ```
@@ -159,6 +159,7 @@ The repo pins its dependency tree in `package-lock.json`, and CI runs exactly th
 
 | Plugin | DeepSeek Harness | Notes |
 |---|---|---|
+| 0.2.6 | **0.3.0-alpha.1** (offline verified); `engines.dsh`: `0.1.0–0.3.x` | Added `github_get` `kind="releases"` (paginated list with UTC timestamps and `Link`-header pagination) and `kind="release"` (by `tag` or latest stable, with full notes, assets, and tag traversal blocking); expanded `plugin-tool-github` skill with release workflow and non-anonymous API fallback rules (32 tests). |
 | 0.2.5 | **0.3.0-alpha.1** (offline verified); `engines.dsh`: `0.1.0–0.3.x` | Added `engines.dsh` (`>=0.1.0-0 <0.4.0-0`) & `engines.node`, precise prerelease `peerDependencies`, `HarnessError` + `[CODE]` error propagation through `ctx.tools.execute()`, `tsconfig.typecheck.json` covering `tests/`, `order: 2160`, GHE origin preservation, `encoding`/numeric/body-read hardening, and `@types/node` 24 (27 tests). |
 | 0.2.4 | **0.3.0-alpha.1** (offline verified); earlier 0.1.6–0.2.2 live-verified | Declared `host: 'independent'` on both tools (verified via `setHosts` remote-host test), added `retirement` + `interpolate: false` on system prompt (verified on unload), removed unused `tsdown`, upgraded `devDependencies`/`peerDependencies` and both `ci.yml`/`release.yml` to `0.3.0-alpha.1` & Node 24 (21 tests). |
 | 0.2.3 | 0.2.0-rc.2, 0.1.7-rc.2, 0.1.6-alpha.2 | Tool-entry `parseGetArgs` / `parseSearchArgs` emit structured `GITHUB_BAD_REQUEST`; English npm homepage (`readmeFilename`) and bilingual docs synchronized. |
@@ -171,7 +172,7 @@ The repo pins its dependency tree in `package-lock.json`, and CI runs exactly th
 | 0.1.2 | 0.1.0 – 0.1.6 | Path encoding + ref-aware `htmlUrl`. |
 | 0.1.0–0.1.1 | 0.1.0 line | `github_search` / `github_get`. |
 
-Typecheck (covering `src/` and `tests/`), build, and all 27 offline tests pass against `@deepseek-ai/*@0.3.0-alpha.1`.
+Typecheck (covering `src/` and `tests/`), build, and all 32 offline tests pass against `@deepseek-ai/*@0.3.0-alpha.1`.
 
 ## License
 

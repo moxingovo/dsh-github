@@ -1,11 +1,11 @@
 /**
- * The GitHub REST API provider: repository/issue/code search, repository and
- * issue details, issue comments, directory listings, and base64 file content
- * decoding. Anonymous by default; an optional token unlocks code search and
- * raises the rate limit. Every request refuses redirects, and the token is
- * only ever sent to the configured API host.
+ * The GitHub REST API provider: repository/issue/code search, repository,
+ * issue, and release details, issue comments, directory listings, and base64
+ * file content decoding. Anonymous by default; an optional token unlocks code
+ * search and raises the rate limit. Every request refuses redirects, and the
+ * token is only ever sent to the configured API host.
  */
-import type { GithubContentResult, GithubDirResult, GithubFileResult, GithubIssueCommentsResult, GithubIssueDetail, GithubRepoDetail, GithubSearchRequest, GithubSearchResult } from './types.ts';
+import type { GithubContentResult, GithubDirResult, GithubFileResult, GithubIssueCommentsResult, GithubIssueDetail, GithubReleaseDetail, GithubReleasesResult, GithubRepoDetail, GithubSearchRequest, GithubSearchResult } from './types.ts';
 /** Provider registry id for the REST API implementation. */
 export declare const GITHUB_PROVIDER_ID = "github-api";
 /** Default API base URL. */
@@ -24,6 +24,8 @@ export declare function safeSlice(text: string, maxChars: number): string;
 export declare function assertSafeRepoSegment(value: string, label: 'owner' | 'repo'): string;
 /** Normalize a repository-relative path and reject any "." or ".." traversal segments. */
 export declare function normalizeRepoPath(rawPath: string): string;
+/** Validate a release tag name and reject blank values or empty/"."/".." path segments. */
+export declare function normalizeReleaseTag(rawTag: string): string;
 /** Options for one provider instance. */
 export interface GithubApiProviderOptions {
     /** API base URL; defaults to GITHUB_DEFAULT_BASE_URL. Supports reverse proxies with path prefixes. */
@@ -82,6 +84,19 @@ export declare class GithubApiProvider {
         readonly path: string;
         readonly ref?: string;
     }, signal?: AbortSignal): Promise<GithubDirResult>;
+    /** Fetch one page of repository releases (newest first, including pre-releases). */
+    releases(request: {
+        readonly owner: string;
+        readonly repo: string;
+        readonly page: number;
+        readonly perPage: number;
+    }, signal?: AbortSignal): Promise<GithubReleasesResult>;
+    /** Fetch one release by tag name, or the latest non-prerelease release when tag is omitted. */
+    release(request: {
+        readonly owner: string;
+        readonly repo: string;
+        readonly tag?: string;
+    }, signal?: AbortSignal): Promise<GithubReleaseDetail>;
     /**
      * One GET against the API host. Refuses any redirect and maps HTTP
      * status classes into structured errors carrying the API's message.
@@ -99,6 +114,10 @@ export declare function mapRepoData(data: unknown): GithubRepoDetail;
 export declare function mapIssueData(data: unknown): GithubIssueDetail;
 /** Map an issue comments endpoint payload into one normalized page. */
 export declare function mapIssueCommentsData(data: unknown, owner: string, repo: string, number: number, page: number, perPage: number, headers?: Headers): GithubIssueCommentsResult;
+/** Map a single release endpoint payload into the normalized detail. */
+export declare function mapReleaseData(data: unknown): GithubReleaseDetail;
+/** Map a releases list endpoint payload into one normalized page. */
+export declare function mapReleasesData(data: unknown, owner: string, repo: string, page: number, perPage: number, headers?: Headers): GithubReleasesResult;
 /**
  * Map a contents endpoint payload into either a directory listing (when the API
  * returns an array) or decoded file text.

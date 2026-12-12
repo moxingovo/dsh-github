@@ -1,10 +1,10 @@
 /**
  * The model-facing github_search and github_get tools, bounded at the
- * value level for file content and issue comments.
+ * value/render level for file content, issue comments, and releases.
  */
 import type { Context } from '@deepseek-ai/cordis';
 import { safeSlice } from './provider.ts';
-import type { GithubFileResult, GithubIssueCommentsResult, GithubIssueDetail, GithubProviderLike, GithubRepoDetail, GithubSearchKind } from './types.ts';
+import type { GithubFileResult, GithubIssueCommentsResult, GithubIssueDetail, GithubProviderLike, GithubReleaseDetail, GithubReleasesResult, GithubRepoDetail, GithubSearchKind } from './types.ts';
 export { safeSlice };
 /**
  * Re-throw a tool failure so both the DSH 0.3.0+ execution pipeline
@@ -21,8 +21,14 @@ export declare const GITHUB_SEARCH_DEFAULT_PER_PAGE = 10;
 export declare const GITHUB_FILE_MAX_CHARS = 200000;
 /** Default cap on issue comments text one call returns. */
 export declare const GITHUB_COMMENTS_MAX_CHARS = 60000;
+/** Default page size for one github_get(kind="releases") call. */
+export declare const GITHUB_RELEASES_DEFAULT_PER_PAGE = 10;
+/** Default cap on release list text one call returns. */
+export declare const GITHUB_RELEASES_MAX_CHARS = 60000;
+/** Default cap on single release notes text one call returns. */
+export declare const GITHUB_RELEASE_MAX_CHARS = 60000;
 /** The resource kinds github_get accepts. */
-export type GithubGetKind = 'repo' | 'issue' | 'issue_comments' | 'file' | 'dir';
+export type GithubGetKind = 'repo' | 'issue' | 'issue_comments' | 'file' | 'dir' | 'releases' | 'release';
 /** The bounded file output value. */
 export interface GithubFileOutput {
     path: string;
@@ -80,6 +86,7 @@ export declare function parseGetArgs(args: {
     number?: number;
     path?: string;
     ref?: string;
+    tag?: string;
     page?: number;
     perPage?: number;
 }): {
@@ -89,6 +96,7 @@ export declare function parseGetArgs(args: {
     number?: number;
     path?: string;
     ref?: string;
+    tag?: string;
     page?: number;
     perPage?: number;
 };
@@ -118,6 +126,10 @@ export declare function formatDirOutput(dir: {
 }): string;
 /** Format the bounded file output as the model-facing text block. */
 export declare function formatFileOutput(output: GithubFileOutput): string;
+/** Format one page of repository releases as the model-facing text block. */
+export declare function formatReleasesOutput(result: GithubReleasesResult, maxChars?: number): string;
+/** Format a single release detail as the model-facing text block. */
+export declare function formatReleaseOutput(detail: GithubReleaseDetail, maxChars?: number): string;
 /**
  * Register the github_search tool.
  */

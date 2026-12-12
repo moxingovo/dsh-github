@@ -8,15 +8,15 @@
 - `github_search` —— 用 GitHub 原生搜索语法查找仓库、issue/PR 与代码（`code` 需配置 token，例如
   `repo:vercel/next.js is:issue`、`agent harness language:typescript`）。
 - `github_get` —— 完整读取一项资源：仓库元数据（`repo`）、issue 或拉取请求正文（`issue`）、
-  issue/PR 评论分页（`issue_comments`）、目录列表（`dir`）或文件解码内容（`file`，可指定分支/标签；
-  若路径是目录会自动返回目录列表）。
+  issue/PR 评论分页（`issue_comments`）、目录列表（`dir`）、文件解码内容（`file`，可指定分支/标签；
+  若路径是目录会自动返回目录列表）、Release 分页列表（`releases`，含 pre-release）或单条 Release 详情（`release`，可按 `tag` 或查最新正式版）。
 
 默认匿名可用（每 IP 每小时 60 次）。配置只读 fine-grained token 后解锁代码搜索并提升到每小时
 5000 次。只读设计：插件不会创建 issue、发评论或写代码。
 
 > 非官方社区插件，与 DeepSeek、GitHub 官方均无关。
 >
-> **Harness 兼容性**：**0.2.5** 已针对 **DeepSeek Harness 0.3.0-alpha.1** 完成全量类型检查（含 `tests/`）与离线测试，并声明 `engines.dsh: ">=0.1.0-0 <0.4.0-0"` 覆盖 0.1.0–0.3.x 范围；本系列早期版本已在 **0.2.2-rc.5**、**0.2.0-rc.2**、**0.1.7-rc.2** 与 **0.1.6-alpha.2** 上实机验证。
+> **Harness 兼容性**：**0.2.6** 已针对 **DeepSeek Harness 0.3.0-alpha.1** 完成全量类型检查（含 `tests/`）与离线测试，并声明 `engines.dsh: ">=0.1.0-0 <0.4.0-0"` 覆盖 0.1.0–0.3.x 范围；本系列早期版本已在 **0.2.2-rc.5**、**0.2.0-rc.2**、**0.1.7-rc.2** 与 **0.1.6-alpha.2** 上实机验证。
 > 版本对照见[兼容性](#兼容性)。
 
 ## 安装
@@ -77,9 +77,9 @@ GITHUB_TOKEN=github_pat_...
 ## 工具与错误码
 
 `github_search` 参数：`query`（必填）、`kind`（默认 `repositories`，或 `issues` —— 含拉取请求，或 `code` —— 代码搜索需 token）、
-`page`、`perPage`（默认 `min(10, searchMaxPerPage)`，受 `searchMaxPerPage` 控制，默认上限 30，API 上限 100）。`github_get` 参数：`kind`（`repo` | `issue` | `issue_comments` | `file` | `dir`）、`owner`、
-`repo`，`issue`/`issue_comments` 另需 `number`（评论可选 `page`/`perPage`），`file` 需 `path`（`dir` 的 `path` 可选，默认根目录，均可带 `ref`）。文件路径逐段百分号编码，含空格、
-中文、`#`、`?` 的文件名都能读；带 `ref` 时返回的 `htmlUrl` 指向该版本而不是 HEAD。
+`page`、`perPage`（默认 `min(10, searchMaxPerPage)`，受 `searchMaxPerPage` 控制，默认上限 30，API 上限 100）。`github_get` 参数：`kind`（`repo` | `issue` | `issue_comments` | `file` | `dir` | `releases` | `release`）、`owner`、
+`repo`，`issue`/`issue_comments` 另需 `number`（评论可选 `page`/`perPage`），`file` 需 `path`（`dir` 的 `path` 可选，默认根目录，均可带 `ref`），`releases` 可选 `page`/`perPage`（默认 10，上限 50），`release` 可选 `tag`（省略或仅空白字符均视为留空，查最新正式版）。文件路径与 Release 标签均逐段百分号编码，含空格、
+中文、`#`、`?` 都能读；带 `ref` 时返回的 `htmlUrl` 指向该版本而不是 HEAD。
 
 工具以结构化错误失败并携带下列代码：
 
@@ -88,8 +88,8 @@ GITHUB_TOKEN=github_pat_...
 | `GITHUB_UNAUTHORIZED` | 401 —— 需要 token（典型是代码搜索）。 |
 | `GITHUB_FORBIDDEN` | 403 —— 速率限制或权限不足（透出 `x-ratelimit-remaining` 与重置时间）。 |
 | `GITHUB_RATE_LIMITED` | 429 —— 二级速率限制（透出 `retry-after` 秒数与限流头）。 |
-| `GITHUB_NOT_FOUND` | 404 —— 仓库、issue 或路径不存在。 |
-| `GITHUB_BAD_REQUEST` | 参数非法（如非法数字参数、`dir` 指向文件）或路径穿越拦截（`owner`/`repo`/`path` 含空段、`.` 或 `..`）。 |
+| `GITHUB_NOT_FOUND` | 404 —— 仓库、issue、路径或 release 标签不存在（全 pre-release 仓库省略 `tag` 查 `/releases/latest` 也会 404，改用 `kind="releases"`）。 |
+| `GITHUB_BAD_REQUEST` | 参数非法（如非法数字参数、`dir` 指向文件）或路径穿越拦截（`owner`/`repo`/`path`/`tag` 含空段、`.` 或 `..`）。 |
 | `GITHUB_API_ERROR` | 422 请求被拒（如搜索语法非法），或其它非 2xx（含反代 HTML 错误页，保留原始 HTTP 状态语义）。 |
 | `GITHUB_BAD_RESPONSE` | HTTP 2xx 响应体不是合法 JSON（常见于反代配置错误返回 HTML 页）。 |
 | `GITHUB_REDIRECT_REFUSED` | 出现重定向被拒 —— 凭据安全保护生效。 |
@@ -138,7 +138,7 @@ cp -r node_modules/dsh-plugin-github/skills/* ~/.dsh/skills/
 
 ```sh
 npm ci
-npm test          # 27 项，完全离线（HTTP 全部 mock）
+npm test          # 32 项，完全离线（HTTP 全部 mock）
 npm run typecheck # 针对已发布的 DeepSeek Harness 包执行（含 src/ 与 tests/）
 npm run build
 ```
@@ -155,6 +155,7 @@ npm run build
 
 | 插件版本 | DeepSeek Harness | 说明 |
 |---|---|---|
+| 0.2.6 | **0.3.0-alpha.1**（离线验证）；`engines.dsh`: `0.1.0–0.3.x` | `github_get` 新增 `releases`（分页列表，精确 UTC 时间戳与 `Link` 头分页）与 `release`（按 `tag` 或最新正式版读取完整发布说明与资产，含 tag 路径穿越阻断）；`plugin-tool-github` 技能补齐发版查询策略与禁止匿名裸连 `api.github.com` 的越界回退规范（共 32 项单测）。 |
 | 0.2.5 | **0.3.0-alpha.1**（离线验证）；`engines.dsh`: `0.1.0–0.3.x` | 新增 `engines.dsh`（`>=0.1.0-0 <0.4.0-0`）与 `engines.node`、修正 prerelease `peerDependencies`、工具出口贯通 `HarnessError` 与 `[CODE]` 前缀、`typecheck` 覆盖 `tests/`、提示词 `order: 2160`、补齐 GHE 目录 origin/编码校验/数字入参/响应体读异常防护，升级 `@types/node` 至 24（共 27 项单测）。 |
 | 0.2.4 | **0.3.0-alpha.1**（离线验证）；早期 0.1.6–0.2.2 实机验证 | 两个工具声明 `host: 'independent'`（补齐 `setHosts` 远端主机测试）、系统提示词补充 `retirement` 与 `interpolate: false`（补齐卸载退役测试）、移除未使用依赖 `tsdown`、升级依赖及 `ci.yml`/`release.yml` 至 `0.3.0-alpha.1` 与 Node 24（共 21 项单测）。 |
 | 0.2.3 | 0.2.0-rc.2、0.1.7-rc.2、0.1.6-alpha.2 | 工具入口 `parseGetArgs` / `parseSearchArgs` 统一抛出结构化 `GITHUB_BAD_REQUEST`；修复 npm 默认展示中文页问题并全面同步中英文文档。 |
@@ -167,7 +168,7 @@ npm run build
 | 0.1.2 | 0.1.0 – 0.1.6 | 路径编码 + ref 感知的 `htmlUrl`。 |
 | 0.1.0–0.1.1 | 0.1.0 线 | `github_search` / `github_get`。 |
 
-typecheck（覆盖 `src/` 与 `tests/`）、build 与全部 27 项离线测试针对 `@deepseek-ai/*@0.3.0-alpha.1` 通过。
+typecheck（覆盖 `src/` 与 `tests/`）、build 与全部 32 项离线测试针对 `@deepseek-ai/*@0.3.0-alpha.1` 通过。
 
 ## 许可证
 

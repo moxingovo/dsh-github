@@ -1,7 +1,7 @@
 /**
  * Vocabulary for the dsh-github plugin: repository, issue, and code search,
- * repository and issue details, issue comments, directory listings, and file
- * content over the public GitHub REST API.
+ * repository, issue, and release details, issue comments, directory listings,
+ * and file content over the public GitHub REST API.
  */
 
 /** The search scopes the provider supports. */
@@ -131,6 +131,39 @@ export interface GithubDirResult {
   readonly entries: readonly GithubDirEntry[]
 }
 
+/** One downloadable asset attached to a GitHub release. */
+export interface GithubReleaseAsset {
+  readonly name: string
+  readonly size: number
+  readonly downloadCount: number
+  readonly downloadUrl: string
+}
+
+/** One GitHub release (used in both release listings and single-release detail). */
+export interface GithubReleaseDetail {
+  readonly id: number
+  readonly tagName: string
+  readonly name: string
+  readonly body: string
+  readonly draft: boolean
+  readonly prerelease: boolean
+  readonly author: string
+  readonly htmlUrl: string
+  readonly createdAt: string
+  readonly publishedAt: string
+  readonly assets: readonly GithubReleaseAsset[]
+}
+
+/** One page of releases under a repository. */
+export interface GithubReleasesResult {
+  readonly owner: string
+  readonly repo: string
+  readonly page: number
+  readonly perPage: number
+  readonly hasMore: boolean
+  readonly items: readonly GithubReleaseDetail[]
+}
+
 /** Discriminated contents outcome: either a file or a directory. */
 export type GithubContentResult =
   | ({ readonly entryType: 'file' } & GithubFileResult)
@@ -147,6 +180,8 @@ export interface GithubProviderLike {
   issueComments(request: { readonly owner: string; readonly repo: string; readonly number: number; readonly page: number; readonly perPage: number }, signal?: AbortSignal): Promise<GithubIssueCommentsResult>
   file(request: { readonly owner: string; readonly repo: string; readonly path: string; readonly ref?: string }, signal?: AbortSignal): Promise<GithubContentResult>
   dir(request: { readonly owner: string; readonly repo: string; readonly path: string; readonly ref?: string }, signal?: AbortSignal): Promise<GithubDirResult>
+  releases(request: { readonly owner: string; readonly repo: string; readonly page: number; readonly perPage: number }, signal?: AbortSignal): Promise<GithubReleasesResult>
+  release(request: { readonly owner: string; readonly repo: string; readonly tag?: string }, signal?: AbortSignal): Promise<GithubReleaseDetail>
 }
 
 /**

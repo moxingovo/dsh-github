@@ -7,9 +7,9 @@ import type { ToolDefinition, ToolRegistry } from '@deepseek-ai/dsh-tools'
 import { NativeToolRegistry } from '@deepseek-ai/dsh-tools/pipeline'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { GithubApiProvider, buildApiUrl, mapContentData, mapFileData, mapIssueCommentsData, mapIssueData, mapRepoData, mapSearchData, normalizeRepoPath } from '../src/provider.ts'
+import { GithubApiProvider, buildApiUrl, mapContentData, mapFileData, mapIssueCommentsData, mapIssueData, mapReleaseData, mapReleasesData, mapRepoData, mapSearchData, normalizeReleaseTag, normalizeRepoPath } from '../src/provider.ts'
 import { GithubError } from '../src/types.ts'
-import { formatDirOutput, formatFileOutput, formatIssueCommentsOutput, formatIssueOutput, formatRepoOutput, formatSearchOutput, githubFileOutput, parseGetArgs, parseSearchArgs, safeSlice } from '../src/tools.ts'
+import { formatDirOutput, formatFileOutput, formatIssueCommentsOutput, formatIssueOutput, formatReleaseOutput, formatReleasesOutput, formatRepoOutput, formatSearchOutput, githubFileOutput, parseGetArgs, parseSearchArgs, safeSlice } from '../src/tools.ts'
 import * as plugin from '../src/index.ts'
 
 function jsonResponse(body: unknown, init: ResponseInit = {}): Response {
@@ -486,6 +486,11 @@ describe('v0.2.2 audit regressions', () => {
     expect(readmeEn).toContain('GITHUB_BAD_REQUEST')
     expect(readmeZh).toContain('GITHUB_RATE_LIMITED')
     expect(readmeZh).toContain('GITHUB_BAD_REQUEST')
+    expect(readmeEn).toContain('releases')
+    expect(readmeZh).toContain('releases')
+    expect(skill).toContain('releases')
+    expect(skill).toContain('api.github.com')
+    expect(releaseDoc).toContain('v' + pkg.version)
     expect(ciYml).toContain('node-version: 24')
     expect(releaseYml).toContain('node-version: 24')
   })
@@ -631,5 +636,267 @@ describe('v0.2.5 audit regressions', () => {
     } finally {
       delete process.env[envKey]
     }
+  })
+})
+
+describe('v0.2.6 releases support', () => {
+  it('maps release detail and paginated releases with Link headers', () => {
+    const detail = mapReleaseData({
+      id: 101,
+      tag_name: 'dsh-v0.3.0-rc.1',
+      name: 'v0.3.0-rc.1',
+      body: '## Highlights\nFirst release candidate.',
+      draft: false,
+      prerelease: true,
+      author: { login: 'imccyu' },
+      html_url: 'https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.1',
+      created_at: '2026-12-12T11:59:11Z',
+      published_at: '2026-12-12T12:06:00Z',
+      assets: [
+        { name: 'dsh.tgz', size: 4096, download_count: 12, browser_download_url: 'https://github.com/deepseek-ai/deepseek-harness/releases/download/dsh-v0.3.0-rc.1/dsh.tgz' },
+        { size: 10 },
+      ],
+    })
+    expect(detail).toMatchObject({
+      id: 101,
+      tagName: 'dsh-v0.3.0-rc.1',
+      name: 'v0.3.0-rc.1',
+      prerelease: true,
+      draft: false,
+      author: 'imccyu',
+    })
+    expect(detail.assets).toHaveLength(1)
+    expect(detail.assets[0]?.name).toBe('dsh.tgz')
+
+    const rows = Array.from({ length: 10 }, (_, i) => ({
+      id: i + 1,
+      tag_name: 'v0.1.' + String(i),
+      name: 'v0.1.' + String(i),
+      published_at: '2026-12-12T12:00:00Z',
+    }))
+    const singlePage = mapReleasesData([...rows, { bad: true }], 'o', 'r', 1, 10, new Headers({ 'x-github-request-id': 'req-1' }))
+    expect(singlePage.items).toHaveLength(10)
+    expect(singlePage.hasMore).toBe(false)
+    const paged = mapReleasesData(rows, 'o', 'r', 1, 10, new Headers({ link: '<https://api.github.com/repos/o/r/releases?page=2>; rel="next"' }))
+    expect(paged.hasMore).toBe(true)
+  })
+
+  it('validates releases/release arguments and blocks tag traversal segments', () => {
+    expect(parseGetArgs({ kind: 'releases', owner: 'a', repo: 'b' })).toEqual({ kind: 'releases', owner: 'a', repo: 'b', page: 1, perPage: 10 })
+    expect(parseGetArgs({ kind: 'releases', owner: 'a', repo: 'b', page: 2, perPage: 5 })).toEqual({ kind: 'releases', owner: 'a', repo: 'b', page: 2, perPage: 5 })
+    expect(parseGetArgs({ kind: 'release', owner: 'a', repo: 'b' })).toEqual({ kind: 'release', owner: 'a', repo: 'b' })
+    expect(parseGetArgs({ kind: 'release', owner: 'a', repo: 'b', tag: '  ' })).toEqual({ kind: 'release', owner: 'a', repo: 'b' })
+    expect(parseGetArgs({ kind: 'release', owner: 'a', repo: 'b', tag: 'pkg/v0.3.0-rc.1' })).toEqual({ kind: 'release', owner: 'a', repo: 'b', tag: 'pkg/v0.3.0-rc.1' })
+
+    const expectBad = (fn: () => unknown): void => {
+      try {
+        fn()
+        expect.unreachable('expected GITHUB_BAD_REQUEST')
+      } catch (err) {
+        expect(err).toBeInstanceOf(GithubError)
+        expect((err as GithubError).code).toBe('GITHUB_BAD_REQUEST')
+      }
+    }
+    expectBad(() => parseGetArgs({ kind: 'releases', owner: 'a', repo: 'b', page: 0 }))
+    expectBad(() => parseGetArgs({ kind: 'releases', owner: 'a', repo: 'b', perPage: 51 }))
+    expectBad(() => parseGetArgs({ kind: 'release', owner: 'a', repo: 'b', tag: '../secret' }))
+    expectBad(() => parseGetArgs({ kind: 'release', owner: 'a', repo: 'b', tag: '/v1.0.0' }))
+    expectBad(() => parseGetArgs({ kind: 'release', owner: 'a', repo: 'b', tag: 'v1.0.0/' }))
+    expectBad(() => parseGetArgs({ kind: 'release', owner: 'a', repo: 'b', tag: 'a//b' }))
+    expectBad(() => normalizeReleaseTag('.'))
+    expectBad(() => normalizeReleaseTag(''))
+  })
+
+  it('routes provider.releases() and provider.release() to the expected endpoints with validation', async () => {
+    const provider = new GithubApiProvider()
+    await expect(provider.releases({ owner: 'a', repo: 'b', page: 0, perPage: 10 })).rejects.toMatchObject({ code: 'GITHUB_BAD_REQUEST' })
+    await expect(provider.releases({ owner: 'a', repo: 'b', page: 1, perPage: 101 })).rejects.toMatchObject({ code: 'GITHUB_BAD_REQUEST' })
+    await expect(provider.release({ owner: 'a', repo: 'b', tag: '../evil' })).rejects.toMatchObject({ code: 'GITHUB_BAD_REQUEST' })
+
+    const urls: string[] = []
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input)
+      urls.push(url)
+      if (url.includes('/releases?')) {
+        return jsonResponse([{ id: 1, tag_name: 'v1.0.0', name: 'v1.0.0', published_at: '2026-12-12T12:00:00Z' }])
+      }
+      return jsonResponse({ id: 2, tag_name: 'pkg/v1.0.0#rc', name: 'Release', published_at: '2026-12-12T12:00:00Z' })
+    })
+
+    const list = await provider.releases({ owner: 'o', repo: 'r', page: 2, perPage: 5 })
+    expect(list.items).toHaveLength(1)
+    await provider.release({ owner: 'o', repo: 'r' })
+    await provider.release({ owner: 'o', repo: 'r', tag: 'pkg/v1.0.0#rc' })
+
+    expect(urls[0]).toBe('https://api.github.com/repos/o/r/releases?page=2&per_page=5')
+    expect(urls[1]).toBe('https://api.github.com/repos/o/r/releases/latest')
+    expect(urls[2]).toBe('https://api.github.com/repos/o/r/releases/tags/pkg/v1.0.0%23rc')
+  })
+
+  it('formats releases list and single release with UTC timestamps and character budget notices', () => {
+    expect(formatReleasesOutput({ owner: 'a', repo: 'b', page: 1, perPage: 10, hasMore: false, items: [] }))
+      .toBe('No releases found for a/b (page 1).')
+
+    const makeItem = (i: number) => mapReleaseData({
+      id: i,
+      tag_name: 'v0.3.0-rc.' + String(i),
+      name: 'Release ' + String(i),
+      prerelease: true,
+      author: { login: 'dev' },
+      html_url: 'https://github.com/a/b/releases/tag/v0.3.0-rc.' + String(i),
+      created_at: '2026-12-12T11:59:11Z',
+      published_at: '2026-12-12T12:06:00Z',
+      body: 'Summary ' + 'x'.repeat(220),
+      assets: [{ name: 'pkg.tgz', size: 1024, download_count: 5, browser_download_url: 'https://example.com/pkg.tgz' }],
+    })
+
+    const listText = formatReleasesOutput({
+      owner: 'a',
+      repo: 'b',
+      page: 1,
+      perPage: 10,
+      hasMore: true,
+      items: [makeItem(1), makeItem(2), makeItem(3), makeItem(4)],
+    }, 512)
+    expect(listText).toContain('Releases for a/b (page 1, 1 of 4 shown)')
+    expect(listText).toContain('2026-12-12 12:06 UTC')
+    expect(listText).toContain('pre-release')
+    expect(listText).toContain('3 release(s) on this page omitted due to character limit.')
+    expect(listText).toContain('pass page: 2')
+
+    const draftNoTag = mapReleaseData({
+      id: 77,
+      tag_name: '',
+      name: 'Draft 1',
+      draft: true,
+      prerelease: false,
+      author: { login: 'dev' },
+      html_url: 'https://github.com/a/b/releases/tag/untagged',
+      created_at: '2026-12-12T10:00:00Z',
+      published_at: null,
+      body: '',
+      assets: [],
+    })
+    const draftListText = formatReleasesOutput({ owner: 'a', repo: 'b', page: 1, perPage: 10, hasMore: false, items: [draftNoTag] })
+    expect(draftListText).toContain('- Draft 1 (draft, created: 2026-12-12 10:00 UTC')
+    expect(draftListText).not.toContain('Draft 1 — Draft 1')
+    const draftSingleText = formatReleaseOutput(draftNoTag)
+    expect(draftSingleText).toContain('Release Draft 1\n')
+    expect(draftSingleText).not.toContain('Release Draft 1: Draft 1')
+    expect(draftSingleText).toContain('Created: 2026-12-12 10:00 UTC | Published: unknown')
+
+    const untitledInvalidDate = mapReleaseData({
+      id: 78,
+      tag_name: '',
+      name: '',
+      created_at: 'not-a-date',
+      published_at: '',
+      assets: Array.from({ length: 32 }, (_, idx) => ({
+        name: 'asset-' + String(idx) + '.bin',
+        size: 10,
+        download_count: idx,
+        browser_download_url: 'https://example.com/' + String(idx),
+      })),
+    })
+    const untitledText = formatReleaseOutput(untitledInvalidDate)
+    expect(untitledText).toContain('Release (untitled)\n')
+    expect(untitledText).toContain('Created: not-a-date | Published: unknown')
+    expect(untitledText).toContain('Assets (32):')
+    expect(untitledText).toContain('... and 2 more asset(s).')
+
+    const singleText = formatReleaseOutput(makeItem(1))
+    expect(singleText).toContain('Release v0.3.0-rc.1: Release 1')
+    expect(singleText).toContain('Created: 2026-12-12 11:59 UTC | Published: 2026-12-12 12:06 UTC')
+    expect(singleText).toContain('Assets (1):')
+    expect(singleText).toContain('pkg.tgz (1024B, downloads: 5)')
+
+    const truncatedSingle = formatReleaseOutput({ ...makeItem(1), body: 'y'.repeat(1200) }, 512)
+    expect(truncatedSingle).toContain('(Release notes truncated at character limit.)')
+  })
+
+  it('executes github_get releases and release end to end (including omitted tag / 404 latest) and rejects bad tags before fetch', async () => {
+    const ctx = await createTestContext()
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input)
+      if (url.endsWith('/repos/deepseek-ai/only-prerelease/releases/latest')) {
+        return jsonResponse({ message: 'Not Found' }, { status: 404 })
+      }
+      if (url.endsWith('/releases/latest')) {
+        return jsonResponse({
+          id: 10,
+          tag_name: 'v1.0.0',
+          name: 'v1.0.0',
+          prerelease: false,
+          author: { login: 'bot' },
+          html_url: 'https://github.com/deepseek-ai/deepseek-harness/releases/tag/v1.0.0',
+          created_at: '2026-12-10T08:00:00Z',
+          published_at: '2026-12-10T08:15:00Z',
+          body: 'Latest stable release.',
+          assets: [],
+        })
+      }
+      if (url.includes('/releases/tags/')) {
+        return jsonResponse({
+          id: 9,
+          tag_name: 'dsh-v0.3.0-rc.1',
+          name: 'v0.3.0-rc.1',
+          prerelease: true,
+          author: { login: 'imccyu' },
+          html_url: 'https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.1',
+          created_at: '2026-12-12T11:59:11Z',
+          published_at: '2026-12-12T12:06:00Z',
+          body: 'Full release notes here.',
+          assets: [],
+        })
+      }
+      return jsonResponse([{
+        id: 9,
+        tag_name: 'dsh-v0.3.0-rc.1',
+        name: 'v0.3.0-rc.1',
+        prerelease: true,
+        author: { login: 'imccyu' },
+        html_url: 'https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.1',
+        created_at: '2026-12-12T11:59:11Z',
+        published_at: '2026-12-12T12:06:00Z',
+        body: 'Summary line.',
+        assets: [],
+      }], { headers: { 'x-github-request-id': 'req-2' } })
+    })
+    await (ctx.plugin(plugin, {})).await()
+
+    const batch = await ctx.tools.execute({
+      signal: new AbortController().signal,
+      calls: [
+        { type: 'tool-call', id: 'c-releases' as never, name: 'github_get', arguments: JSON.stringify({ kind: 'releases', owner: 'deepseek-ai', repo: 'deepseek-harness' }) },
+        { type: 'tool-call', id: 'c-release' as never, name: 'github_get', arguments: JSON.stringify({ kind: 'release', owner: 'deepseek-ai', repo: 'deepseek-harness', tag: 'dsh-v0.3.0-rc.1' }) },
+        { type: 'tool-call', id: 'c-latest' as never, name: 'github_get', arguments: JSON.stringify({ kind: 'release', owner: 'deepseek-ai', repo: 'deepseek-harness' }) },
+        { type: 'tool-call', id: 'c-latest-404' as never, name: 'github_get', arguments: JSON.stringify({ kind: 'release', owner: 'deepseek-ai', repo: 'only-prerelease' }) },
+        { type: 'tool-call', id: 'c-bad-tag' as never, name: 'github_get', arguments: JSON.stringify({ kind: 'release', owner: 'deepseek-ai', repo: 'deepseek-harness', tag: '../bad' }) },
+      ],
+    })
+    const [r0, r1, r2, r3, r4] = batch.results
+    expect(r0?.result.isError).toBe(false)
+    if (r0 !== undefined && !r0.result.isError) {
+      expect(r0.result.content[0]).toMatchObject({ type: 'text', text: expect.stringContaining('dsh-v0.3.0-rc.1') })
+    }
+    expect(r1?.result.isError).toBe(false)
+    if (r1 !== undefined && !r1.result.isError) {
+      expect(r1.result.content[0]).toMatchObject({ type: 'text', text: expect.stringContaining('Full release notes here.') })
+    }
+    expect(r2?.result.isError).toBe(false)
+    if (r2 !== undefined && !r2.result.isError) {
+      expect(r2.result.content[0]).toMatchObject({ type: 'text', text: expect.stringContaining('Latest stable release.') })
+    }
+    expect(r3?.result.isError).toBe(true)
+    if (r3 !== undefined && r3.result.isError) {
+      expect(r3.result.error.info).toEqual({ name: 'GithubError', code: 'GITHUB_NOT_FOUND' })
+      expect(r3.result.content[0]).toMatchObject({ type: 'text', text: expect.stringContaining('[GITHUB_NOT_FOUND]') })
+    }
+    expect(r4?.result.isError).toBe(true)
+    if (r4 !== undefined && r4.result.isError) {
+      expect(r4.result.error.info).toEqual({ name: 'GithubError', code: 'GITHUB_BAD_REQUEST' })
+      expect(r4.result.content[0]).toMatchObject({ type: 'text', text: expect.stringContaining('[GITHUB_BAD_REQUEST]') })
+    }
+    expect(fetchSpy).toHaveBeenCalledTimes(4)
   })
 })
