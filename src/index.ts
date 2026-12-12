@@ -1,13 +1,13 @@
 /**
- * dsh-github: one DeepSeek Harness plugin that registers the GitHub
- * capability (ctx.github provider) and the github_search / github_get
- * tools. Anonymous by default; an optional token from the environment
- * unlocks code search and raises the rate limit.
+ * dsh-github: one DeepSeek Harness plugin that registers the github_search
+ * and github_get tools backed by its self-contained GitHub REST API provider.
+ * Anonymous by default; an optional token from the environment unlocks code
+ * search and raises the rate limit.
  */
 
 import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
-import { GithubApiProvider, GITHUB_DEFAULT_BASE_URL, GITHUB_DEFAULT_REQUEST_TIMEOUT_MS, GITHUB_DEFAULT_USER_AGENT } from './provider.ts'
+import { GithubApiProvider, GITHUB_DEFAULT_BASE_URL, GITHUB_DEFAULT_REQUEST_TIMEOUT_MS, GITHUB_DEFAULT_USER_AGENT, GITHUB_SEARCH_MAX_PER_PAGE } from './provider.ts'
 import { applyGithubGetTool, applyGithubSearchTool, GITHUB_FILE_MAX_CHARS } from './tools.ts'
 
 export { GithubApiProvider, GITHUB_DEFAULT_BASE_URL, GITHUB_DEFAULT_REQUEST_TIMEOUT_MS, GITHUB_DEFAULT_USER_AGENT, GITHUB_PROVIDER_ID, GITHUB_SEARCH_MAX_PER_PAGE, GITHUB_SEARCH_RESULT_CAP, assertSafeRepoSegment, buildApiUrl, mapContentData, mapFileData, mapIssueCommentsData, mapIssueData, mapRepoData, mapSearchData, normalizeRepoPath } from './provider.ts'
@@ -43,6 +43,7 @@ export {
   githubFileOutput,
   parseGetArgs,
   parseSearchArgs,
+  rethrowGithubToolError,
   safeSlice,
 } from './tools.ts'
 export type { GithubFileOutput, GithubGetKind, GithubSearchOutput, GithubSearchOutputItem } from './tools.ts'
@@ -85,7 +86,7 @@ export const Config: z<Config> = z.object({
   tokenEnv: z.string().default(DEFAULT_TOKEN_ENV),
   userAgent: z.string(),
   requestTimeoutMs: z.number().min(1).default(GITHUB_DEFAULT_REQUEST_TIMEOUT_MS),
-  searchMaxPerPage: z.number().step(1).min(1).default(30),
+  searchMaxPerPage: z.number().step(1).min(1).max(GITHUB_SEARCH_MAX_PER_PAGE).default(30),
   fileMaxChars: z.number().step(1).min(1).default(GITHUB_FILE_MAX_CHARS),
   timeoutMs: z.number().step(1).min(1).default(DEFAULT_GITHUB_TOOL_TIMEOUT_MS),
 })
@@ -93,17 +94,20 @@ export const Config: z<Config> = z.object({
 /** Complete config after schemastery applies every field default. */
 type ResolvedConfig = Required<Config>
 
-/** A non-blank string reading of an optional config value. */
+/** A non-blank trimmed string reading of an optional config value. */
 function configured(value: string | undefined): string | undefined {
-  return value !== undefined && value.length > 0 ? value : undefined
+  if (value === undefined) return undefined
+  const trimmed = value.trim()
+  return trimmed.length > 0 ? trimmed : undefined
 }
 
 /** The model-facing guidance registered with the system prompt. */
 const GUIDANCE = 'Use github_search to find GitHub repositories, issues/PRs, or code (requires token); follow up with github_get to read one repository, issue, issue_comments, dir, or file in full. Cite the GitHub URL as a markdown link when you use its content.'
 
 /**
- * Register the GitHub provider and both tools. Provider reads are
- * effect-scoped, so they unregister with the plugin fiber.
+ * Register both GitHub tools and the system prompt section against a
+ * self-contained REST provider. Registrations are effect-scoped, so they
+ * unregister cleanly with the plugin fiber.
  * @param ctx - context whose tools and systemPrompt registries receive the
  *   registrations.
  * @param config - schemastery-defaulted plugin config.
@@ -120,8 +124,9 @@ export function apply(ctx: Context, config: Config): void {
     }
   }
   const literalToken = configured(resolved.token)
-  const tokenEnvName = resolved.tokenEnv
-  const tokenValue = literalToken ?? process.env[tokenEnvName] ?? undefined
+  const tokenEnvName = configured(resolved.tokenEnv)
+  const envToken = tokenEnvName === undefined ? undefined : configured(process.env[tokenEnvName])
+  const tokenValue = literalToken ?? envToken
   const provider = new GithubApiProvider({
     baseUrl: baseUrl ?? GITHUB_DEFAULT_BASE_URL,
     ...tokenValue === undefined ? {} : { token: tokenValue },
@@ -130,7 +135,7 @@ export function apply(ctx: Context, config: Config): void {
   })
   ctx.systemPrompt.section({
     name: 'tool:github',
-    order: 112,
+    order: 2160,
     interpolate: false,
     text: GUIDANCE,
     retirement: 'The GitHub tools are no longer available. Their guidance no longer applies.',

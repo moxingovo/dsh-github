@@ -5,7 +5,7 @@ description: Use before calling github_search or github_get — search GitHub re
 
 # GitHub 工具套件使用与排查指南（plugin-tool-github）
 
-插件版本：0.2.4（独立插件 `dsh-plugin-github`，已针对 DeepSeek Harness 0.3.0-alpha.1 完成类型与离线测试，并在 0.2.2-rc.5 / 0.2.0-rc.2 / 0.1.7-rc.2 / 0.1.6-alpha.2 上验证）。
+插件版本：0.2.5（独立插件 `dsh-plugin-github`，已针对 DeepSeek Harness 0.3.0-alpha.1 完成类型检查与离线测试，`engines.dsh` 兼容 0.1.0–0.3.x；早期版本已在 0.2.2-rc.5 / 0.2.0-rc.2 / 0.1.7-rc.2 / 0.1.6-alpha.2 上实机验证）。
 
 ## 工具总览（2 个只读工具）
 
@@ -30,16 +30,18 @@ description: Use before calling github_search or github_get — search GitHub re
 
 ## 错误码分流与环境排查
 
+工具失败时均返回 `[CODE]` 前缀错误消息并向宿主透出结构化 `error.info.code`：
+
 | 错误码 | 含义与处置 |
 |---|---|
 | `GITHUB_UNAUTHORIZED` | 401，需要 Token（典型为 `kind=code`）；换用仓库/Issue 搜索或提醒检查 `~/.dsh/.env` 中的 `GITHUB_TOKEN`。 |
 | `GITHUB_FORBIDDEN` | 403，速率限制或权限不足（错误消息附带 `rate-limit remaining` 与重置时间）；限流时复用已有摘要、减少调用。 |
 | `GITHUB_RATE_LIMITED` | 429，触发 GitHub 二级速率限制（错误消息附带 `retry-after` 秒数与 `rate-limit` 信息）；按提示等待或减少并发检索。 |
 | `GITHUB_NOT_FOUND` | 404，核对 `owner`/`repo`/`path`/`ref` 拼写。 |
-| `GITHUB_BAD_REQUEST` | 参数非法（如 `owner`/`repo`/`path` 含 `.` 或 `..` 路径段）。 |
+| `GITHUB_BAD_REQUEST` | 参数非法（如 `owner`/`repo`/`path` 含 `.` 或 `..` 路径段、非法数字入参，或 `kind="dir"` 指向了单个文件）。 |
 | `GITHUB_BAD_RESPONSE` | HTTP 2xx 响应体不是合法 JSON（常见于错误的反代 `baseUrl` 返回了 HTML 登录页或静态页）；检查 `baseUrl` 配置。 |
-| `GITHUB_FILE_TOO_LARGE` | API 不内联超过 1MB 的文件（工具层另在 200000 字符处截断）；引用 `htmlUrl` 让用户自查。 |
-| `GITHUB_API_ERROR` | 422 搜索语法非法或其它非 2xx；简化 query。 |
+| `GITHUB_FILE_TOO_LARGE` | API 不内联超过 1MB 或非 `base64` 编码的文件（工具层另在 200000 字符处截断）；引用 `htmlUrl` 让用户自查。 |
+| `GITHUB_API_ERROR` | 422 请求被拒（如搜索语法非法）或其它非 2xx；检查参数或简化 query。 |
 | `GITHUB_REDIRECT_REFUSED` | 拒绝重定向（凭据安全保护生效）。 |
 | `GITHUB_TLS_UNTRUSTED` | **本机 HTTPS 被代理、杀软或本地加速器（如 Watt Toolkit）中间人重签**，而 Node/Electron 只信内置 CA。不要重试，给出两条出路：① 在**启动环境**导出 `NODE_EXTRA_CA_CERTS=<pem>` 或 `NODE_OPTIONS=--use-system-ca`（⚠️ 绝对不要写进 `~/.dsh/.env`，`readEnvLayer` 会直接 fatal 导致 app 无法启动）；② 将 `baseUrl` 指向自有中转/反代端点（0.2.0 起原生支持带路径前缀的反代）。 |
 | `GITHUB_REQUEST_FAILED` | 网络失败/超时（附底层 code 如 `[ECONNREFUSED]`），最多重试一次。 |

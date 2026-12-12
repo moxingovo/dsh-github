@@ -41,6 +41,27 @@ export const GITHUB_SEARCH_RESULT_CAP = 1000
 
 const REPO_SEGMENT_PATTERN = /^[A-Za-z0-9_.-]+$/
 
+/** Slice text to at most maxChars UTF-16 code units without splitting a surrogate pair. */
+export function safeSlice(text: string, maxChars: number): string {
+  if (maxChars <= 0) return ''
+  if (text.length <= maxChars) return text
+  const last = text.charCodeAt(maxChars - 1)
+  if (last >= 0xd800 && last <= 0xdbff) {
+    return text.slice(0, maxChars - 1)
+  }
+  return text.slice(0, maxChars)
+}
+
+function assertPositiveInt(value: number, label: string, max?: number): number {
+  if (!Number.isInteger(value) || value < 1) {
+    throw new GithubError('github ' + label + ' must be a positive integer', 'GITHUB_BAD_REQUEST')
+  }
+  if (max !== undefined && value > max) {
+    throw new GithubError('github ' + label + ' exceeds the maximum of ' + String(max), 'GITHUB_BAD_REQUEST')
+  }
+  return value
+}
+
 /** Reject blank names, invalid characters, and dot/dot-dot traversal segments. */
 export function assertSafeRepoSegment(value: string, label: 'owner' | 'repo'): string {
   const trimmed = value.trim()
@@ -131,7 +152,8 @@ export class GithubApiProvider {
   async issue(request: { readonly owner: string; readonly repo: string; readonly number: number }, signal?: AbortSignal): Promise<GithubIssueDetail> {
     const owner = assertSafeRepoSegment(request.owner, 'owner')
     const repo = assertSafeRepoSegment(request.repo, 'repo')
-    const data = await this.requestJson('/repos/' + encodeURIComponent(owner) + '/' + encodeURIComponent(repo) + '/issues/' + request.number, {}, signal)
+    const issueNumber = assertPositiveInt(request.number, 'number')
+    const data = await this.requestJson('/repos/' + encodeURIComponent(owner) + '/' + encodeURIComponent(repo) + '/issues/' + String(issueNumber), {}, signal)
     return mapIssueData(data)
   }
 
@@ -142,12 +164,15 @@ export class GithubApiProvider {
   ): Promise<GithubIssueCommentsResult> {
     const owner = assertSafeRepoSegment(request.owner, 'owner')
     const repo = assertSafeRepoSegment(request.repo, 'repo')
+    const issueNumber = assertPositiveInt(request.number, 'number')
+    const page = assertPositiveInt(request.page, 'page')
+    const perPage = assertPositiveInt(request.perPage, 'perPage', GITHUB_SEARCH_MAX_PER_PAGE)
     const { body, headers } = await this.requestJsonWithHeaders(
-      '/repos/' + encodeURIComponent(owner) + '/' + encodeURIComponent(repo) + '/issues/' + request.number + '/comments',
-      { page: request.page, per_page: request.perPage },
+      '/repos/' + encodeURIComponent(owner) + '/' + encodeURIComponent(repo) + '/issues/' + String(issueNumber) + '/comments',
+      { page, per_page: perPage },
       signal,
     )
-    return mapIssueCommentsData(body, owner, repo, request.number, request.page, request.perPage, headers)
+    return mapIssueCommentsData(body, owner, repo, issueNumber, page, perPage, headers)
   }
 
   /** Fetch one file's decoded text content (returns a directory listing if the path is a directory). */
@@ -179,7 +204,7 @@ export class GithubApiProvider {
     if (result.entryType === 'dir') {
       return { path: result.path, htmlUrl: result.htmlUrl, entries: result.entries }
     }
-    throw new GithubError('github path "' + result.path + '" is a file, not a directory; use kind=file instead', 'GITHUB_API_ERROR')
+    throw new GithubError('github path "' + result.path + '" is a file, not a directory; use kind=file instead', 'GITHUB_BAD_REQUEST')
   }
 
   /**
@@ -234,16 +259,22 @@ export class GithubApiProvider {
     }
     if (response === undefined) throw requestFailure(lastError, url)
     if (response.status >= 300 && response.status < 400) {
-      void response.body?.cancel()
+      void response.body?.cancel().catch(() => undefined)
       throw new GithubError('github refused a redirect (HTTP ' + response.status + ') from ' + url.host, 'GITHUB_REDIRECT_REFUSED', { statusCode: response.status })
     }
-    const rawText = await response.text()
+    let rawText: string
+    try {
+      rawText = await response.text()
+    } catch (cause: unknown) {
+      if (signal?.aborted === true) throw cause
+      throw requestFailure(cause, url)
+    }
     if (response.status < 200 || response.status >= 300) {
       let errorBody: unknown = {}
       try {
         errorBody = rawText.length > 0 ? JSON.parse(rawText) : {}
       } catch {
-        const snippet = rawText.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 160)
+        const snippet = safeSlice(rawText.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim(), 160)
         if (snippet.length > 0) errorBody = { message: snippet }
       }
       throw httpError(response.status, errorBody, response.headers)
@@ -275,7 +306,7 @@ export function mapSearchData(data: unknown, kind: GithubSearchRequest['kind'], 
         kind: 'repository',
         htmlUrl,
         title: fullName,
-        description: (nonEmptyString(row.description) ?? '').replace(/\s+/g, ' ').trim().slice(0, 300),
+        description: safeSlice((nonEmptyString(row.description) ?? '').replace(/\s+/g, ' ').trim(), 300),
         author: nonEmptyString(owner.login) ?? '',
         state: '',
         stars: finiteNumber(row.stargazers_count, 0),
@@ -296,7 +327,7 @@ export function mapSearchData(data: unknown, kind: GithubSearchRequest['kind'], 
         .filter((f): f is string => f !== undefined)
       const firstMatch = matches[0]
       const snippet = firstMatch !== undefined
-        ? firstMatch.replace(/\s+/g, ' ').trim().slice(0, 180)
+        ? safeSlice(firstMatch.replace(/\s+/g, ' ').trim(), 180)
         : (nonEmptyString(repo.description) ?? '')
       items.push({
         kind: 'code',
@@ -320,7 +351,7 @@ export function mapSearchData(data: unknown, kind: GithubSearchRequest['kind'], 
       number,
       htmlUrl,
       title: nonEmptyString(row.title) ?? '',
-      description: (nonEmptyString(row.body) ?? '').replace(/\s+/g, ' ').trim().slice(0, 300),
+      description: safeSlice((nonEmptyString(row.body) ?? '').replace(/\s+/g, ' ').trim(), 300),
       author: nonEmptyString(user.login) ?? '',
       state: issueState(row.state),
       stars: 0,
@@ -425,27 +456,45 @@ export function mapContentData(
 ): GithubContentResult {
   const encodeSegments = (text: string): string => text.split('/').map(segment => encodeURIComponent(segment)).join('/')
   const refSegment = ref !== undefined && ref.length > 0 ? encodeURIComponent(ref) : 'HEAD'
+  const repoPrefix = encodeURIComponent(owner) + '/' + encodeURIComponent(repo)
 
   if (Array.isArray(data)) {
     const entries: GithubDirEntry[] = []
-    for (const row of asRecordArray(data)) {
+    const rows = asRecordArray(data)
+    let origin = 'https://github.com'
+    for (const row of rows) {
+      const rawHtmlUrl = nonEmptyString(row.html_url)
+      if (rawHtmlUrl !== undefined) {
+        try {
+          const parsed = new URL(rawHtmlUrl)
+          if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+            origin = parsed.origin
+            break
+          }
+        } catch {
+          // Keep default github.com origin when html_url is malformed.
+        }
+      }
+    }
+    for (const row of rows) {
       const name = nonEmptyString(row.name)
       const entryPath = nonEmptyString(row.path)
       if (name === undefined || entryPath === undefined) continue
       const rawType = nonEmptyString(row.type)
       const type: GithubDirEntry['type'] = rawType === 'dir' || rawType === 'symlink' || rawType === 'submodule' ? rawType : 'file'
-      const fallbackUrl = 'https://github.com/' + owner + '/' + repo + '/' + (type === 'dir' ? 'tree' : 'blob') + '/' + refSegment + '/' + encodeSegments(entryPath)
+      const rawHtmlUrl = nonEmptyString(row.html_url)
+      const fallbackUrl = origin + '/' + repoPrefix + '/' + (type === 'dir' ? 'tree' : 'blob') + '/' + refSegment + '/' + encodeSegments(entryPath)
       entries.push({
         name,
         path: entryPath,
         type,
         size: finiteNumber(row.size, 0),
-        htmlUrl: nonEmptyString(row.html_url) ?? fallbackUrl,
+        htmlUrl: rawHtmlUrl ?? fallbackUrl,
       })
     }
     const dirUrl = requestedPath.length > 0
-      ? 'https://github.com/' + owner + '/' + repo + '/tree/' + refSegment + '/' + encodeSegments(requestedPath)
-      : 'https://github.com/' + owner + '/' + repo + '/tree/' + refSegment
+      ? origin + '/' + repoPrefix + '/tree/' + refSegment + '/' + encodeSegments(requestedPath)
+      : origin + '/' + repoPrefix + '/tree/' + refSegment
     return { entryType: 'dir', path: requestedPath, htmlUrl: dirUrl, entries }
   }
 
@@ -474,10 +523,14 @@ export function mapFileData(data: unknown, owner: string, repo: string, ref?: st
     const subUrl = nonEmptyString(record.submodule_git_url) ?? htmlUrl
     return { path, htmlUrl, size, content: '(submodule -> ' + subUrl + ')' }
   }
-  if (typeof rawContent !== 'string' || (rawContent.length === 0 && size > 0)) {
+  const encoding = nonEmptyString(record.encoding)
+  if (encoding !== undefined && encoding !== 'base64' && size > 0) {
+    throw new GithubError('github did not inline this file (encoding "' + encoding + '", files over 1MB are not decoded)', 'GITHUB_FILE_TOO_LARGE')
+  }
+  if (typeof rawContent !== 'string' || (rawContent.trim().length === 0 && size > 0)) {
     throw new GithubError('github did not inline this file (files over 1MB are not decoded)', 'GITHUB_FILE_TOO_LARGE')
   }
-  if (rawContent.length === 0) {
+  if (rawContent.trim().length === 0) {
     return { path, htmlUrl, size, content: '' }
   }
   const bytes = Buffer.from(rawContent, 'base64')
@@ -586,7 +639,7 @@ function httpError(status: number, body: unknown, headers?: Headers): GithubErro
     case 401: return new GithubError('github requires authentication for this data' + detail, 'GITHUB_UNAUTHORIZED', { statusCode: status })
     case 403: return new GithubError('github denied the request (rate limit or permissions)' + detail + rateInfo, 'GITHUB_FORBIDDEN', { statusCode: status })
     case 404: return new GithubError('github could not find the requested resource' + detail, 'GITHUB_NOT_FOUND', { statusCode: status })
-    case 422: return new GithubError('github rejected the search query' + detail, 'GITHUB_API_ERROR', { statusCode: status })
+    case 422: return new GithubError('github rejected the request (HTTP 422)' + detail, 'GITHUB_API_ERROR', { statusCode: status })
     case 429: return new GithubError('github rate limit exceeded (HTTP 429)' + detail + rateInfo, 'GITHUB_RATE_LIMITED', { statusCode: status })
     default: return new GithubError('github API error ' + status + detail, 'GITHUB_API_ERROR', { statusCode: status })
   }

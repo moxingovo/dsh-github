@@ -4,10 +4,14 @@
     - id: github
       name: 'dsh-plugin-github'
       config:
+        # 可选：自定义 GitHub API 基地址（支持 GitHub Enterprise 或带路径前缀反代）
+        # baseUrl: https://api.github.com
         # 可选：GitHub 只读 fine-grained token 的环境变量名；留空则匿名（60 次/小时）
         tokenEnv: GITHUB_TOKEN
         # 单请求超时（毫秒）
         requestTimeoutMs: 30000
+        # 工具协作超时预算（毫秒）
+        # timeoutMs: 30000
         # 每页结果数上限（API 上限 100）
         searchMaxPerPage: 30
         # github_get 读取文件的字符上限（超限截断并标记 truncated）

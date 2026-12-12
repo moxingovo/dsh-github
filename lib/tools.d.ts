@@ -3,7 +3,16 @@
  * value level for file content and issue comments.
  */
 import type { Context } from '@deepseek-ai/cordis';
+import { safeSlice } from './provider.ts';
 import type { GithubFileResult, GithubIssueCommentsResult, GithubIssueDetail, GithubProviderLike, GithubRepoDetail, GithubSearchKind } from './types.ts';
+export { safeSlice };
+/**
+ * Re-throw a tool failure so both the DSH 0.3.0+ execution pipeline
+ * (`result.error.info = { name, code }` via HarnessError) and the model-facing
+ * text (`Error: [CODE] ...`) preserve the structured GithubError code.
+ * Non-GithubError values (such as AbortError / signal.reason) propagate intact.
+ */
+export declare function rethrowGithubToolError(error: unknown): never;
 /** Provider surface the tools execute against. */
 export type { GithubProviderLike };
 /** Default page size for one github_search call. */
@@ -45,8 +54,6 @@ export interface GithubSearchOutput {
     hasMore: boolean;
     items: readonly GithubSearchOutputItem[];
 }
-/** Slice text to at most maxChars UTF-16 code units without splitting a surrogate pair. */
-export declare function safeSlice(text: string, maxChars: number): string;
 /**
  * Validate github_search arguments: a non-blank query, a known scope, and
  * positive bounded page numbers.

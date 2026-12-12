@@ -1,8 +1,8 @@
 /**
- * dsh-github: one DeepSeek Harness plugin that registers the GitHub
- * capability (ctx.github provider) and the github_search / github_get
- * tools. Anonymous by default; an optional token from the environment
- * unlocks code search and raises the rate limit.
+ * dsh-github: one DeepSeek Harness plugin that registers the github_search
+ * and github_get tools backed by its self-contained GitHub REST API provider.
+ * Anonymous by default; an optional token from the environment unlocks code
+ * search and raises the rate limit.
  */
 import type { Context } from '@deepseek-ai/cordis';
 import z from '@deepseek-ai/schemastery';
@@ -10,7 +10,7 @@ export { GithubApiProvider, GITHUB_DEFAULT_BASE_URL, GITHUB_DEFAULT_REQUEST_TIME
 export type { GithubApiProviderOptions } from './provider.ts';
 export { GithubError } from './types.ts';
 export type { GithubContentResult, GithubDirEntry, GithubDirResult, GithubFileResult, GithubIssueComment, GithubIssueCommentsResult, GithubIssueDetail, GithubProviderLike, GithubRepoDetail, GithubSearchItem, GithubSearchKind, GithubSearchRequest, GithubSearchResult, } from './types.ts';
-export { GITHUB_COMMENTS_MAX_CHARS, GITHUB_FILE_MAX_CHARS, GITHUB_SEARCH_DEFAULT_PER_PAGE, applyGithubGetTool, applyGithubSearchTool, formatDirOutput, formatFileOutput, formatIssueCommentsOutput, formatIssueOutput, formatRepoOutput, formatSearchOutput, githubFileOutput, parseGetArgs, parseSearchArgs, safeSlice, } from './tools.ts';
+export { GITHUB_COMMENTS_MAX_CHARS, GITHUB_FILE_MAX_CHARS, GITHUB_SEARCH_DEFAULT_PER_PAGE, applyGithubGetTool, applyGithubSearchTool, formatDirOutput, formatFileOutput, formatIssueCommentsOutput, formatIssueOutput, formatRepoOutput, formatSearchOutput, githubFileOutput, parseGetArgs, parseSearchArgs, rethrowGithubToolError, safeSlice, } from './tools.ts';
 export type { GithubFileOutput, GithubGetKind, GithubSearchOutput, GithubSearchOutputItem } from './tools.ts';
 /** Cordis plugin name used by loader diagnostics. */
 export declare const name = "dsh-plugin-github";
@@ -41,8 +41,9 @@ export interface Config {
 }
 export declare const Config: z<Config>;
 /**
- * Register the GitHub provider and both tools. Provider reads are
- * effect-scoped, so they unregister with the plugin fiber.
+ * Register both GitHub tools and the system prompt section against a
+ * self-contained REST provider. Registrations are effect-scoped, so they
+ * unregister cleanly with the plugin fiber.
  * @param ctx - context whose tools and systemPrompt registries receive the
  *   registrations.
  * @param config - schemastery-defaulted plugin config.

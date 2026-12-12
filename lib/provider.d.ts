@@ -18,6 +18,8 @@ export declare const GITHUB_DEFAULT_REQUEST_TIMEOUT_MS = 30000;
 export declare const GITHUB_SEARCH_MAX_PER_PAGE = 100;
 /** GitHub Search API returns at most the first 1000 results for any query. */
 export declare const GITHUB_SEARCH_RESULT_CAP = 1000;
+/** Slice text to at most maxChars UTF-16 code units without splitting a surrogate pair. */
+export declare function safeSlice(text: string, maxChars: number): string;
 /** Reject blank names, invalid characters, and dot/dot-dot traversal segments. */
 export declare function assertSafeRepoSegment(value: string, label: 'owner' | 'repo'): string;
 /** Normalize a repository-relative path and reject any "." or ".." traversal segments. */

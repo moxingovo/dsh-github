@@ -16,8 +16,7 @@ comments, or code.
 
 > Unofficial community plugin — not affiliated with DeepSeek or GitHub.
 >
-> **Harness compatibility**: **0.2.4** is typechecked and tested offline against **DeepSeek Harness 0.3.0-alpha.1**, and verified on **0.2.2-rc.5**, **0.2.0-rc.2**, **0.1.7-rc.2**, and
-> **0.1.6-alpha.2** from one build. The 0.1.0–0.3.x lines all work.
+> **Harness compatibility**: **0.2.5** is typechecked (including `tests/`) and tested offline against **DeepSeek Harness 0.3.0-alpha.1**, declaring `engines.dsh: ">=0.1.0-0 <0.4.0-0"` for the 0.1.0–0.3.x range. Earlier releases in this line were live-verified on **0.2.2-rc.5**, **0.2.0-rc.2**, **0.1.7-rc.2**, and **0.1.6-alpha.2**.
 > Version map in [Compatibility](#compatibility).
 
 ## Install
@@ -80,7 +79,7 @@ service key (an earlier in-tree line did — see [Compatibility](#compatibility)
 ## Tools and error codes
 
 `github_search` takes `query` (required), `kind` (`repositories` default, `issues` — which includes
-pull requests, or `code` — requires token), `page`, and `perPage` (≤ 30). `github_get` takes `kind` (`repo` | `issue` | `issue_comments` | `file` | `dir`),
+pull requests, or `code` — requires token), `page`, and `perPage` (defaults to `min(10, searchMaxPerPage)`, capped by `searchMaxPerPage`, default 30, API max 100). `github_get` takes `kind` (`repo` | `issue` | `issue_comments` | `file` | `dir`),
 `owner`, `repo`, plus `number` for `issue`/`issue_comments` (with optional `page`/`perPage`), and `path` (required for `file`, optional for `dir`, with optional `ref`). File paths are
 percent-encoded segment by segment, so spaces, non-ASCII names and `#`/`?` work; with `ref` the returned
 `htmlUrl` points at that revision rather than HEAD.
@@ -93,8 +92,8 @@ Tools fail with structured errors carrying these codes:
 | `GITHUB_FORBIDDEN` | 403 — rate limit or insufficient permissions (surfaces `x-ratelimit-remaining` and reset time). |
 | `GITHUB_RATE_LIMITED` | 429 — secondary rate limit (surfaces `retry-after` and rate-limit headers). |
 | `GITHUB_NOT_FOUND` | 404 — repository, issue or path does not exist. |
-| `GITHUB_BAD_REQUEST` | Invalid arguments or blocked path traversal (`.`, `..`, or empty path segments in `owner`/`repo`/`path`). |
-| `GITHUB_API_ERROR` | 422 invalid search syntax, or another non-2xx status (including reverse-proxy HTML error pages). |
+| `GITHUB_BAD_REQUEST` | Invalid arguments (e.g. bad numeric params, `dir` pointing at a file) or blocked path traversal (`.`, `..`, or empty path segments in `owner`/`repo`/`path`). |
+| `GITHUB_API_ERROR` | 422 unprocessable request (e.g. invalid search syntax), or another non-2xx status (including reverse-proxy HTML error pages). |
 | `GITHUB_BAD_RESPONSE` | HTTP 2xx response whose body is not valid JSON (e.g. misconfigured reverse-proxy HTML page). |
 | `GITHUB_REDIRECT_REFUSED` | A redirect was refused — the credential-safety guard. |
 | `GITHUB_TLS_UNTRUSTED` | The HTTPS connection was re-signed by a proxy, antivirus scanner, or a local accelerator, and this runtime trusts only its built-in CA list — see the TLS caveat under Skills. |
@@ -143,29 +142,25 @@ Node 24 or newer (DSH 0.3.0+ requires Node `^24.22.3 || >=26.13.1`):
 
 ```sh
 npm ci
-npm test          # 21 tests, fully offline (mocked HTTP)
-npm run typecheck # runs against the published DeepSeek Harness packages
+npm test          # 27 tests, fully offline (mocked HTTP)
+npm run typecheck # runs against the published DeepSeek Harness packages (src/ + tests/)
 npm run build
 ```
 
 The repo pins its dependency tree in `package-lock.json`, and CI runs exactly these four commands
-(`.github/workflows/ci.yml`). Release steps live in [RELEASE.md](RELEASE.md).
+(`.github/workflows/ci.yml`). Release steps live in [RELEASE.md](https://github.com/moxingovo/dsh-github/blob/main/RELEASE.md).
 
-## Known issue
+## Compatibility notes
 
-Early rc releases of the official DeepSeek Harness packages declare an unpublished peer dependency:
-dsh-agent 0.0.1-rc.1/rc.2 and dsh-session 0.0.1-rc.1/rc.2 list @deepseek-ai/dsh-type-meta, which is not
-on the npm registry. A fresh install whose resolver lands on those versions fails with a 404 for
-@deepseek-ai/dsh-type-meta (reproduced with pnpm 11 and the npmmirror mirror; npm resolves 0.0.1-rc.5
-and succeeds). Workarounds: npm with the committed package-lock.json (`npm ci`), or `dsh plugin add`
-inside an already-installed harness workspace, whose lockfile pins resolvable versions. This is an
-upstream rc-stage publishing issue and disappears once upstream fixes the metadata.
+- **Host compatibility gate (`engines.dsh`) vs npm `peerDependencies`**: DeepSeek Harness `app-boot` checks `engines.dsh` (`>=0.1.0-0 <0.4.0-0`) with `includePrerelease: true` so the 0.1.0–0.3.x line loads cleanly while future `0.4.0` breaking releases are gated. Because npm evaluates `peerDependencies` with `includePrerelease: false`, the package enumerates the verified prerelease version lines up to `<0.4.0-0` to avoid false peer conflicts.
+- **Historical note (`0.0.1-rc.1/rc.2`)**: Early upstream rc packages referenced an unpublished `@deepseek-ai/dsh-type-meta`; use `npm ci` with `package-lock.json` or `dsh plugin add` inside an existing harness workspace if an older resolver picks those versions.
 
 ## Compatibility
 
 | Plugin | DeepSeek Harness | Notes |
 |---|---|---|
-| 0.2.4 | **0.3.0-alpha.1**, 0.2.2-rc.5, 0.2.0-rc.2, 0.1.7-rc.2, 0.1.6-alpha.2 | Declared `host: 'independent'` on both tools (verified via `setHosts` remote-host test), added `retirement` + `interpolate: false` on system prompt (verified on unload), removed unused `tsdown`, upgraded `devDependencies`/`peerDependencies` and both `ci.yml`/`release.yml` to `0.3.0-alpha.1` & Node 24 (21 tests). |
+| 0.2.5 | **0.3.0-alpha.1** (offline verified); `engines.dsh`: `0.1.0–0.3.x` | Added `engines.dsh` (`>=0.1.0-0 <0.4.0-0`) & `engines.node`, precise prerelease `peerDependencies`, `HarnessError` + `[CODE]` error propagation through `ctx.tools.execute()`, `tsconfig.typecheck.json` covering `tests/`, `order: 2160`, GHE origin preservation, `encoding`/numeric/body-read hardening, and `@types/node` 24 (27 tests). |
+| 0.2.4 | **0.3.0-alpha.1** (offline verified); earlier 0.1.6–0.2.2 live-verified | Declared `host: 'independent'` on both tools (verified via `setHosts` remote-host test), added `retirement` + `interpolate: false` on system prompt (verified on unload), removed unused `tsdown`, upgraded `devDependencies`/`peerDependencies` and both `ci.yml`/`release.yml` to `0.3.0-alpha.1` & Node 24 (21 tests). |
 | 0.2.3 | 0.2.0-rc.2, 0.1.7-rc.2, 0.1.6-alpha.2 | Tool-entry `parseGetArgs` / `parseSearchArgs` emit structured `GITHUB_BAD_REQUEST`; English npm homepage (`readmeFilename`) and bilingual docs synchronized. |
 | 0.2.2 | 0.2.0-rc.2, 0.1.7-rc.2, 0.1.6-alpha.2 | Path traversal blocking, HTTP 429 `GITHUB_RATE_LIMITED`, non-2xx HTML status preservation, 1000-result search cap, symlink/submodule & `Link`-header pagination. |
 | 0.2.1 | 0.2.0-rc.2, 0.1.7-rc.2, 0.1.6-alpha.2 | Empty file fix, issue `#number` in search output, binary file protection, transient network retry. |
@@ -176,8 +171,8 @@ upstream rc-stage publishing issue and disappears once upstream fixes the metada
 | 0.1.2 | 0.1.0 – 0.1.6 | Path encoding + ref-aware `htmlUrl`. |
 | 0.1.0–0.1.1 | 0.1.0 line | `github_search` / `github_get`. |
 
-Typecheck, build, and all 21 offline tests pass against `@deepseek-ai/*@0.3.0-alpha.1`.
+Typecheck (covering `src/` and `tests/`), build, and all 27 offline tests pass against `@deepseek-ai/*@0.3.0-alpha.1`.
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT — see [LICENSE](https://github.com/moxingovo/dsh-github/blob/main/LICENSE).

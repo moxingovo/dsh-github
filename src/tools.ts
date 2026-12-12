@@ -4,8 +4,9 @@
  */
 
 import type { Context } from '@deepseek-ai/cordis'
-import { defineTool } from '@deepseek-ai/dsh-tools'
+import { ToolArgsError, defineTool } from '@deepseek-ai/dsh-tools'
 import type { GenericCallView, ToolResult } from '@deepseek-ai/dsh-tools'
+import { safeSlice } from './provider.ts'
 import type {
   GithubDirResult,
   GithubFileResult,
@@ -16,6 +17,48 @@ import type {
   GithubSearchKind,
 } from './types.ts'
 import { GithubError } from './types.ts'
+
+export { safeSlice }
+
+type HarnessErrorCtor = new (message: string, code: string, options?: ErrorOptions) => Error & { readonly code: string }
+
+/**
+ * Resolve the host HarnessError base class from dsh-tools' own ToolArgsError
+ * prototype without adding a hard dependency on @deepseek-ai/dsh-error or
+ * @deepseek-ai/dsh-llm (preserving 0.1.x-0.3.x single-package compatibility).
+ */
+function resolveHarnessErrorCtor(): HarnessErrorCtor | undefined {
+  const proto: unknown = Object.getPrototypeOf(ToolArgsError)
+  if (typeof proto === 'function' && proto !== Error && proto.prototype instanceof Error) {
+    return proto as HarnessErrorCtor
+  }
+  return undefined
+}
+
+/**
+ * Re-throw a tool failure so both the DSH 0.3.0+ execution pipeline
+ * (`result.error.info = { name, code }` via HarnessError) and the model-facing
+ * text (`Error: [CODE] ...`) preserve the structured GithubError code.
+ * Non-GithubError values (such as AbortError / signal.reason) propagate intact.
+ */
+export function rethrowGithubToolError(error: unknown): never {
+  if (!(error instanceof GithubError)) throw error
+  const prefix = '[' + error.code + '] '
+  const message = error.message.startsWith(prefix) ? error.message : prefix + error.message
+  const HarnessBase = resolveHarnessErrorCtor()
+  if (HarnessBase !== undefined) {
+    const wrapped = new HarnessBase(message, error.code, { cause: error })
+    wrapped.name = error.name
+    if (error.statusCode !== undefined) {
+      Object.defineProperty(wrapped, 'statusCode', { value: error.statusCode, enumerable: true })
+    }
+    throw wrapped
+  }
+  throw new GithubError(message, error.code, {
+    cause: error,
+    ...(error.statusCode === undefined ? {} : { statusCode: error.statusCode }),
+  })
+}
 
 /** Provider surface the tools execute against. */
 export type { GithubProviderLike }
@@ -75,17 +118,6 @@ const SEARCH_KINDS: readonly GithubSearchKind[] = ['repositories', 'issues', 'co
 /** The kinds github_get accepts. */
 const GET_KINDS: readonly GithubGetKind[] = ['repo', 'issue', 'issue_comments', 'file', 'dir']
 
-/** Slice text to at most maxChars UTF-16 code units without splitting a surrogate pair. */
-export function safeSlice(text: string, maxChars: number): string {
-  if (maxChars <= 0) return ''
-  if (text.length <= maxChars) return text
-  const last = text.charCodeAt(maxChars - 1)
-  if (last >= 0xd800 && last <= 0xdbff) {
-    return text.slice(0, maxChars - 1)
-  }
-  return text.slice(0, maxChars)
-}
-
 function assertCleanPath(rawPath: string): string {
   const cleaned = rawPath.trim().replace(/^\/+|\/+$/g, '')
   if (cleaned.length === 0) return ''
@@ -106,7 +138,8 @@ export function parseSearchArgs(args: { query: string; kind?: string; page?: num
   const kind = args.kind ?? 'repositories'
   if (!SEARCH_KINDS.includes(kind as GithubSearchKind)) throw new GithubError('kind must be one of repositories, issues, code', 'GITHUB_BAD_REQUEST')
   const page = args.page ?? 1
-  const perPage = args.perPage ?? GITHUB_SEARCH_DEFAULT_PER_PAGE
+  const defaultPerPage = Math.min(GITHUB_SEARCH_DEFAULT_PER_PAGE, maxPerPage)
+  const perPage = args.perPage ?? defaultPerPage
   if (!Number.isInteger(page) || page < 1) throw new GithubError('page must be a positive integer', 'GITHUB_BAD_REQUEST')
   if (!Number.isInteger(perPage) || perPage < 1) throw new GithubError('perPage must be a positive integer', 'GITHUB_BAD_REQUEST')
   if (perPage > maxPerPage) throw new GithubError('perPage exceeds the maximum of ' + maxPerPage, 'GITHUB_BAD_REQUEST')
@@ -303,6 +336,7 @@ export function formatFileOutput(output: GithubFileOutput): string {
  * Register the github_search tool.
  */
 export function applyGithubSearchTool(ctx: Context, service: GithubProviderLike, maxPerPage: number, timeoutMs: number): void {
+  const defaultPerPage = Math.min(GITHUB_SEARCH_DEFAULT_PER_PAGE, maxPerPage)
   ctx.tools.register(defineTool({
     name: 'github_search',
     host: 'independent',
@@ -311,7 +345,7 @@ export function applyGithubSearchTool(ctx: Context, service: GithubProviderLike,
       query: { type: 'string', required: true, description: 'The GitHub search query.' },
       kind: { type: 'string', enum: [...SEARCH_KINDS], description: 'Scope: repositories (default), issues (includes pull requests), or code (requires token).' },
       page: { type: 'number', description: '1-based result page. Defaults to 1.' },
-      perPage: { type: 'number', description: 'Results per page (1-' + String(maxPerPage) + ', defaults to 10).' },
+      perPage: { type: 'number', description: 'Results per page (1-' + String(maxPerPage) + ', defaults to ' + String(defaultPerPage) + ').' },
     },
     output: {
       schema: {
@@ -350,9 +384,13 @@ export function applyGithubSearchTool(ctx: Context, service: GithubProviderLike,
     timeoutMs,
     isConcurrencySafe: () => true,
     async execute(args, exec) {
-      const input = parseSearchArgs(args, maxPerPage)
-      const result = await service.search(input, exec.signal)
-      return { ...result, items: [...result.items] }
+      try {
+        const input = parseSearchArgs(args, maxPerPage)
+        const result = await service.search(input, exec.signal)
+        return { ...result, items: [...result.items] }
+      } catch (error: unknown) {
+        rethrowGithubToolError(error)
+      }
     },
     presentCall: (args: { query: string }): GenericCallView => ({ card: 'generic', title: args.query, kind: 'search', rawInput: args.query }),
     presentResult: (_args: unknown, _result: ToolResult): undefined => undefined,
@@ -491,33 +529,37 @@ export function applyGithubGetTool(ctx: Context, service: GithubProviderLike, ma
     timeoutMs,
     isConcurrencySafe: () => true,
     async execute(args, exec) {
-      const input = parseGetArgs(args)
-      if (input.kind === 'repo') {
-        const repo = await service.repo({ owner: input.owner, repo: input.repo }, exec.signal)
-        return { kind: input.kind, repo: { ...repo, topics: [...repo.topics] } }
+      try {
+        const input = parseGetArgs(args)
+        if (input.kind === 'repo') {
+          const repo = await service.repo({ owner: input.owner, repo: input.repo }, exec.signal)
+          return { kind: input.kind, repo: { ...repo, topics: [...repo.topics] } }
+        }
+        if (input.kind === 'issue') {
+          const issue = await service.issue({ owner: input.owner, repo: input.repo, number: input.number as number }, exec.signal)
+          return { kind: input.kind, issue: { ...issue, labels: [...issue.labels] } }
+        }
+        if (input.kind === 'issue_comments') {
+          const comments = await service.issueComments(
+            { owner: input.owner, repo: input.repo, number: input.number as number, page: input.page ?? 1, perPage: input.perPage ?? 20 },
+            exec.signal,
+          )
+          return { kind: input.kind, issueComments: { ...comments, items: [...comments.items] } }
+        }
+        if (input.kind === 'dir') {
+          const dir = await service.dir({ owner: input.owner, repo: input.repo, path: input.path ?? '', ...(input.ref === undefined ? {} : { ref: input.ref }) }, exec.signal)
+          return { kind: 'dir', dir: { ...dir, entries: [...dir.entries] } }
+        }
+        const content = await service.file({ owner: input.owner, repo: input.repo, path: input.path as string, ...(input.ref === undefined ? {} : { ref: input.ref }) }, exec.signal)
+        if (content.entryType === 'dir') {
+          return { kind: 'dir', dir: { path: content.path, htmlUrl: content.htmlUrl, entries: [...content.entries] } }
+        }
+        return { kind: 'file', file: githubFileOutput(content, maxChars) }
+      } catch (error: unknown) {
+        rethrowGithubToolError(error)
       }
-      if (input.kind === 'issue') {
-        const issue = await service.issue({ owner: input.owner, repo: input.repo, number: input.number as number }, exec.signal)
-        return { kind: input.kind, issue: { ...issue, labels: [...issue.labels] } }
-      }
-      if (input.kind === 'issue_comments') {
-        const comments = await service.issueComments(
-          { owner: input.owner, repo: input.repo, number: input.number as number, page: input.page ?? 1, perPage: input.perPage ?? 20 },
-          exec.signal,
-        )
-        return { kind: input.kind, issueComments: { ...comments, items: [...comments.items] } }
-      }
-      if (input.kind === 'dir') {
-        const dir = await service.dir({ owner: input.owner, repo: input.repo, path: input.path ?? '', ...(input.ref === undefined ? {} : { ref: input.ref }) }, exec.signal)
-        return { kind: 'dir', dir: { ...dir, entries: [...dir.entries] } }
-      }
-      const content = await service.file({ owner: input.owner, repo: input.repo, path: input.path as string, ...(input.ref === undefined ? {} : { ref: input.ref }) }, exec.signal)
-      if (content.entryType === 'dir') {
-        return { kind: 'dir', dir: { path: content.path, htmlUrl: content.htmlUrl, entries: [...content.entries] } }
-      }
-      return { kind: 'file', file: githubFileOutput(content, maxChars) }
     },
-    presentCall: (args: { kind: string; owner: string; repo: string }): GenericCallView => ({ card: 'generic', title: args.kind + ' ' + args.owner + '/' + args.repo, kind: 'search', rawInput: args.kind + ' ' + args.owner + '/' + args.repo }),
+    presentCall: (args: { kind: string; owner: string; repo: string }): GenericCallView => ({ card: 'generic', title: args.kind + ' ' + args.owner + '/' + args.repo, kind: 'read', rawInput: args.kind + ' ' + args.owner + '/' + args.repo }),
     presentResult: (_args: unknown, _result: ToolResult): undefined => undefined,
   }))
 }

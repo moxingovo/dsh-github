@@ -234,7 +234,7 @@ describe('plugin composition', () => {
     const before = await ctx.systemPrompt.assemble({ session })
     const section = before.sections.find(s => s.name === 'tool:github')
     expect(section).toBeDefined()
-    expect(section?.order).toBe(112)
+    expect(section?.order).toBe(2160)
     expect(section?.interpolate).toBe(false)
     expect(section?.text).toContain('github_search')
 
@@ -372,6 +372,10 @@ describe('v0.2.2 audit regressions', () => {
       }],
     })
     expect(batch.results[0]?.result.isError).toBe(true)
+    if (batch.results[0]?.result.isError) {
+      expect(batch.results[0].result.error.info).toEqual({ name: 'GithubError', code: 'GITHUB_BAD_REQUEST' })
+      expect(batch.results[0].result.content[0]).toMatchObject({ type: 'text', text: expect.stringContaining('[GITHUB_BAD_REQUEST]') })
+    }
     expect(fetchSpy).not.toHaveBeenCalled()
   })
 
@@ -441,18 +445,39 @@ describe('v0.2.2 audit regressions', () => {
     expect(safeSlice('ab😀cd', 4)).toBe('ab😀')
   })
 
-  it('keeps package.json, CHANGELOG.md, SKILL.md, and README docs aligned', () => {
+  it('keeps package.json, package-lock.json, CHANGELOG.md, SKILL.md, README, and RELEASE docs aligned', () => {
     const root = join(import.meta.dirname, '..')
-    const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as { version: string; files: string[] }
+    const pkgBytes = readFileSync(join(root, 'package.json'))
+    expect(pkgBytes[0] === 0xef && pkgBytes[1] === 0xbb && pkgBytes[2] === 0xbf).toBe(false)
+    const pkg = JSON.parse(pkgBytes.toString('utf8')) as {
+      version: string
+      files: string[]
+      engines?: { dsh?: string; node?: string }
+    }
+    const lock = JSON.parse(readFileSync(join(root, 'package-lock.json'), 'utf8')) as {
+      version?: string
+      packages?: Record<string, { version?: string }>
+    }
     const changelog = readFileSync(join(root, 'CHANGELOG.md'), 'utf8')
     const skill = readFileSync(join(root, 'skills', 'plugin-tool-github', 'SKILL.md'), 'utf8')
     const readmeEn = readFileSync(join(root, 'README.md'), 'utf8')
     const readmeZh = readFileSync(join(root, 'docs', 'README.zh.md'), 'utf8')
+    const releaseDoc = readFileSync(join(root, 'RELEASE.md'), 'utf8')
     const ciYml = readFileSync(join(root, '.github', 'workflows', 'ci.yml'), 'utf8')
     const releaseYml = readFileSync(join(root, '.github', 'workflows', 'release.yml'), 'utf8')
     const firstSection = /^##\s+([^\s]+)/m.exec(changelog)?.[1]
     expect(firstSection).toBe(pkg.version)
+    expect(lock.version).toBe(pkg.version)
+    expect(lock.packages?.['']?.version).toBe(pkg.version)
+    expect(pkg.engines?.dsh).toContain('<0.4.0-0')
+    expect(pkg.engines?.node).toBeDefined()
     expect(skill).toContain(pkg.version)
+    expect(readmeEn).toContain(pkg.version)
+    expect(readmeZh).toContain(pkg.version)
+    expect(readmeEn).not.toContain('](RELEASE.md)')
+    expect(readmeEn).not.toContain('](LICENSE)')
+    expect(releaseDoc).not.toContain('C:\\Users\\')
+    expect(releaseDoc).not.toMatch(/^\s*git add \.\s*$/m)
     expect(pkg.files).toContain('README.md')
     expect(pkg.files).not.toContain('README.zh.md')
     expect(readmeEn).not.toContain('plugin-web-github')
@@ -463,5 +488,148 @@ describe('v0.2.2 audit regressions', () => {
     expect(readmeZh).toContain('GITHUB_BAD_REQUEST')
     expect(ciYml).toContain('node-version: 24')
     expect(releaseYml).toContain('node-version: 24')
+  })
+})
+
+describe('v0.2.5 audit regressions', () => {
+  it('surfaces HarnessError info and [CODE] prefix through ctx.tools.execute while preserving cancellation (C-02)', async () => {
+    const ctx = await createTestContext()
+    await (ctx.plugin(plugin, {})).await()
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => jsonResponse({ message: 'Not Found' }, { status: 404 }))
+    const failBatch = await ctx.tools.execute({
+      signal: new AbortController().signal,
+      calls: [
+        { type: 'tool-call', id: 'c-search-bad' as never, name: 'github_search', arguments: JSON.stringify({ query: '   ' }) },
+        { type: 'tool-call', id: 'c-get-404' as never, name: 'github_get', arguments: JSON.stringify({ kind: 'repo', owner: 'octocat', repo: 'missing' }) },
+      ],
+    })
+    expect(failBatch.results[0]?.result.isError).toBe(true)
+    if (failBatch.results[0]?.result.isError) {
+      expect(failBatch.results[0].result.error.info).toEqual({ name: 'GithubError', code: 'GITHUB_BAD_REQUEST' })
+      expect(failBatch.results[0].result.content[0]).toMatchObject({ type: 'text', text: expect.stringContaining('[GITHUB_BAD_REQUEST]') })
+    }
+    expect(failBatch.results[1]?.result.isError).toBe(true)
+    if (failBatch.results[1]?.result.isError) {
+      expect(failBatch.results[1].result.error.info).toEqual({ name: 'GithubError', code: 'GITHUB_NOT_FOUND' })
+      expect(failBatch.results[1].result.content[0]).toMatchObject({ type: 'text', text: expect.stringContaining('[GITHUB_NOT_FOUND]') })
+    }
+
+    vi.restoreAllMocks()
+    const controller = new AbortController()
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
+      controller.abort(new DOMException('cancelled by test', 'AbortError'))
+      throw init?.signal?.reason ?? new DOMException('cancelled by test', 'AbortError')
+    })
+    const abortBatch = await ctx.tools.execute({
+      signal: controller.signal,
+      calls: [{ type: 'tool-call', id: 'c-abort' as never, name: 'github_get', arguments: JSON.stringify({ kind: 'repo', owner: 'octocat', repo: 'Hello-World' }) }],
+    })
+    expect(abortBatch.results[0]?.result.isError).toBe(true)
+    if (abortBatch.results[0]?.result.isError) {
+      expect(abortBatch.results[0].result.error.info?.name).not.toBe('GithubError')
+    }
+  })
+
+  it('clamps default search perPage when searchMaxPerPage < 10 and caps Config.searchMaxPerPage at 100 (G-01)', () => {
+    expect(parseSearchArgs({ query: 'dsh' }, 5)).toEqual({ query: 'dsh', kind: 'repositories', page: 1, perPage: 5 })
+    expect(() => parseSearchArgs({ query: 'dsh', perPage: 6 }, 5)).toThrow(GithubError)
+    expect(() => plugin.Config({ searchMaxPerPage: 101 })).toThrow()
+    expect(plugin.Config({ searchMaxPerPage: 100 }).searchMaxPerPage).toBe(100)
+  })
+
+  it('wraps response.text() read failures into GITHUB_REQUEST_FAILED and guards body.cancel() rejections (G-02)', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => ({
+      status: 200,
+      headers: new Headers(),
+      body: { cancel: () => Promise.reject(new Error('cancel failed')) },
+      text: () => Promise.reject(Object.assign(new Error('stream dropped'), { code: 'ECONNRESET' })),
+    }) as unknown as Response)
+    await expect(new GithubApiProvider().repo({ owner: 'a', repo: 'b' })).rejects.toMatchObject({
+      code: 'GITHUB_REQUEST_FAILED',
+      message: expect.stringContaining('[ECONNRESET]'),
+    })
+
+    vi.restoreAllMocks()
+    const cancelSpy = vi.fn(() => Promise.reject(new Error('already closed')))
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => ({
+      status: 302,
+      headers: new Headers({ location: 'https://evil.example/' }),
+      body: { cancel: cancelSpy },
+    }) as unknown as Response)
+    await expect(new GithubApiProvider().repo({ owner: 'a', repo: 'b' })).rejects.toMatchObject({ code: 'GITHUB_REDIRECT_REFUSED' })
+    expect(cancelSpy).toHaveBeenCalledTimes(1)
+
+    vi.restoreAllMocks()
+    const ac = new AbortController()
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => ({
+      status: 200,
+      headers: new Headers(),
+      text: () => {
+        ac.abort(new DOMException('aborted mid-body', 'AbortError'))
+        return Promise.reject(ac.signal.reason)
+      },
+    }) as unknown as Response)
+    await expect(new GithubApiProvider().repo({ owner: 'a', repo: 'b' }, ac.signal)).rejects.toMatchObject({ name: 'AbortError' })
+  })
+
+  it('rejects non-base64 encoding or whitespace-only base64 payloads for non-empty files (G-03)', () => {
+    expect(() => mapFileData({ path: 'large.bin', size: 2048, encoding: 'none', content: '' }, 'a', 'b')).toThrow(GithubError)
+    expect(() => mapFileData({ path: 'large.bin', size: 2048, encoding: 'none', content: '' }, 'a', 'b')).toThrow(/encoding "none"/)
+    expect(() => mapFileData({ path: 'blank.txt', size: 128, encoding: 'base64', content: ' \n\t ' }, 'a', 'b')).toThrow(GithubError)
+    expect(mapFileData({ path: 'empty.txt', size: 0, encoding: 'none', content: '' }, 'a', 'b').content).toBe('')
+  })
+
+  it('validates numeric inputs in issue()/issueComments() and throws GITHUB_BAD_REQUEST when dir() hits a file (G-04)', async () => {
+    const provider = new GithubApiProvider()
+    await expect(provider.issue({ owner: 'a', repo: 'b', number: 0 })).rejects.toMatchObject({ code: 'GITHUB_BAD_REQUEST' })
+    await expect(provider.issue({ owner: 'a', repo: 'b', number: 1.5 })).rejects.toMatchObject({ code: 'GITHUB_BAD_REQUEST' })
+    await expect(provider.issueComments({ owner: 'a', repo: 'b', number: 1, page: 0, perPage: 20 })).rejects.toMatchObject({ code: 'GITHUB_BAD_REQUEST' })
+    await expect(provider.issueComments({ owner: 'a', repo: 'b', number: 1, page: 1, perPage: 101 })).rejects.toMatchObject({ code: 'GITHUB_BAD_REQUEST' })
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => jsonResponse({
+      type: 'file',
+      path: 'README.md',
+      size: 2,
+      encoding: 'base64',
+      content: Buffer.from('hi').toString('base64'),
+    }))
+    await expect(provider.dir({ owner: 'a', repo: 'b', path: 'README.md' })).rejects.toMatchObject({ code: 'GITHUB_BAD_REQUEST' })
+  })
+
+  it('preserves GHE origin in mapContentData, uses generic 422 messaging, trims env tokens, and marks github_get presentCall as read (G-05, G-06)', async () => {
+    const dir = mapContentData([
+      { name: 'no-url.ts', path: 'src/no-url.ts', type: 'file', size: 10 },
+      { name: 'a.ts', path: 'src/a.ts', type: 'file', size: 12, html_url: 'https://ghe.corp.example/o/r/blob/main/src/a.ts' },
+    ], 'o', 'r', 'src', 'main')
+    expect(dir.entryType).toBe('dir')
+    if (dir.entryType === 'dir') {
+      expect(dir.htmlUrl).toBe('https://ghe.corp.example/o/r/tree/main/src')
+      expect(dir.entries[0]?.htmlUrl).toBe('https://ghe.corp.example/o/r/blob/main/src/no-url.ts')
+    }
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => jsonResponse({ message: 'Validation Failed' }, { status: 422 }))
+    await expect(new GithubApiProvider().repo({ owner: 'a', repo: 'b' })).rejects.toMatchObject({
+      code: 'GITHUB_API_ERROR',
+      message: 'github rejected the request (HTTP 422): Validation Failed',
+    })
+
+    vi.restoreAllMocks()
+    const envKey = 'DSH_GITHUB_TEST_TRIM_TOKEN'
+    process.env[envKey] = '  ghp_trimmed_secret  '
+    try {
+      const ctx = await createTestContext()
+      const spy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => jsonResponse({ total_count: 0, items: [] }))
+      await (ctx.plugin(plugin, { tokenEnv: envKey })).await()
+      const getTool = ctx.tools.getAll().find(t => t.name === 'github_get')
+      expect(getTool?.presentCall?.({ kind: 'file', owner: 'a', repo: 'b' })).toMatchObject({ kind: 'read' })
+      await ctx.tools.execute({
+        signal: new AbortController().signal,
+        calls: [{ type: 'tool-call', id: 'c-trim' as never, name: 'github_search', arguments: JSON.stringify({ query: 'q' }) }],
+      })
+      const headers = spy.mock.calls[0]?.[1]?.headers as Record<string, string>
+      expect(headers.authorization).toBe('Bearer ghp_trimmed_secret')
+    } finally {
+      delete process.env[envKey]
+    }
   })
 })

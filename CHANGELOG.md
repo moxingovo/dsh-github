@@ -4,6 +4,27 @@
 GitHub Release 正文。因此**顶部那一节的标题必须正好等于 `package.json` 的 version**
 (例如 `## 0.1.4`),并且这一节要自带完整叙述 —— 正文会一直取到下一个 `## ` 为止。
 
+## 0.2.5
+
+(2026-12-12) **全面收口 DeepSeek Harness v0.3.0-alpha.1 兼容契约（`engines.dsh`、`HarnessError` 错误贯通、`SECTION_ORDERS` 对齐）与 Provider/工具边界加固**。
+
+### DSH 契约与兼容门禁
+
+- **声明 `engines.dsh` 与精确 prerelease `peerDependencies`**：在 `package.json` 新增 `engines: { dsh: ">=0.1.0-0 <0.4.0-0", node: ">=22.0.0" }`，明确覆盖 0.1.0–0.3.x 并在 `0.4.0` 破坏性更新时由宿主门禁拦截；修正 `peerDependencies` 覆盖已验证预发布版本线并设明确上界。
+- **贯通 DSH `HarnessError` 与 `[CODE]` 模型可见错误码**：工具出口新增 `rethrowGithubToolError`，通过 `Object.getPrototypeOf(ToolArgsError)` 零新增强依赖对接 DSH `HarnessError`（`ctx.tools.execute()` 稳定产出 `result.error.info = { name: 'GithubError', code }`，同时在模型文本前附带 `[CODE]` 前缀），且原样透传 `AbortError`/取消原因不被误包装。
+- **对齐系统提示词 `SECTION_ORDERS` 与工具卡片语义**：`tool:github` 的 `order` 由 `112` 调整至 `2160`（位于 `TOOL_WEB_FETCH (2100)` 与 `TOOL_LSP (2200)` 之间，避免排在 Plan/Team/PTC 核心策略之前）；`github_get` 的 `presentCall.kind` 调整为 `'read'`。
+
+### 健壮性与边界修复
+
+- **`searchMaxPerPage` 边界保护**：`Config.searchMaxPerPage` 补充 `.max(100)` 约束；当配置 `searchMaxPerPage < 10` 时，`github_search` 默认 `perPage` 自动收敛为 `Math.min(10, searchMaxPerPage)` 并同步参数描述。
+- **网络读取与资源释放加固**：`response.text()` 纳入 `try/catch`（仅外部取消透传，其余网络读异常归口 `GITHUB_REQUEST_FAILED`）；`response.body?.cancel()` 统一 `.catch()` 防未捕获 rejection。
+- **入参、编码与企业版兼容加固**：`GithubApiProvider.issue()` / `issueComments()` 校验数字参数（非法抛 `GITHUB_BAD_REQUEST`）；`dir()` 遇单个文件改抛 `GITHUB_BAD_REQUEST`；`mapFileData` 拒绝非 `base64` 编码或纯空白 base64 的非空文件（抛 `GITHUB_FILE_TOO_LARGE`）；`mapContentData` 从 `entries` 的 `html_url` 提取并保留企业版 GHE `origin`；HTTP 422 提示通用化；`provider.ts` 复用 `safeSlice` 防代理对截断；`configured()` 与 `GITHUB_TOKEN` 环境变量统一 `.trim()`。
+
+### 工程与测试
+
+- **类型检查覆盖测试代码**：新增 `tsconfig.typecheck.json` 覆盖 `src/` 与 `tests/`；`@types/node` 升级至 `^24.19.5` 并同步 `package-lock.json`；`cordis.patch.yml` 归一化 LF 行尾并补全注释；清理 `RELEASE.md` 本机路径并按发布门禁重写；修正英文 `README.md` 底部相对死链并增强防漂移测试。
+- 离线单测扩充至 27 项，`npm run typecheck`、`npm run build`、`npm test`（27/27）全部通过。
+
 ## 0.2.4
 
 (2026-12-12) **适配 DeepSeek Harness v0.3.0-alpha.1（执行主机声明、系统提示词退役文案与可组合工具注册表测试桩）并收口工程与测试规范**。
