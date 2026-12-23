@@ -8,7 +8,7 @@ import { NativeToolRegistry } from '@deepseek-ai/dsh-tools/pipeline'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { GithubApiProvider, buildApiUrl, mapContentData, mapFileData, mapIssueCommentsData, mapIssueData, mapReleaseData, mapReleasesData, mapRepoData, mapSearchData, normalizeReleaseTag, normalizeRepoPath } from '../src/provider.ts'
-import { GithubError } from '../src/types.ts'
+import { GITHUB_ERROR_CODES, GithubError } from '../src/types.ts'
 import { formatDirOutput, formatFileOutput, formatIssueCommentsOutput, formatIssueOutput, formatReleaseOutput, formatReleasesOutput, formatRepoOutput, formatSearchOutput, githubFileOutput, parseGetArgs, parseSearchArgs, safeSlice } from '../src/tools.ts'
 import * as plugin from '../src/index.ts'
 
@@ -453,10 +453,11 @@ describe('v0.2.2 audit regressions', () => {
       version: string
       files: string[]
       engines?: { dsh?: string; node?: string }
+      peerDependencies?: Record<string, string>
     }
     const lock = JSON.parse(readFileSync(join(root, 'package-lock.json'), 'utf8')) as {
       version?: string
-      packages?: Record<string, { version?: string }>
+      packages?: Record<string, { version?: string; engines?: { dsh?: string }; peerDependencies?: Record<string, string> }>
     }
     const changelog = readFileSync(join(root, 'CHANGELOG.md'), 'utf8')
     const skill = readFileSync(join(root, 'skills', 'plugin-tool-github', 'SKILL.md'), 'utf8')
@@ -469,11 +470,26 @@ describe('v0.2.2 audit regressions', () => {
     expect(firstSection).toBe(pkg.version)
     expect(lock.version).toBe(pkg.version)
     expect(lock.packages?.['']?.version).toBe(pkg.version)
-    expect(pkg.engines?.dsh).toContain('<0.4.0-0')
+    expect(pkg.engines?.dsh).toContain('<0.5.0-0')
+    expect(lock.packages?.['']?.engines?.dsh).toBe(pkg.engines?.dsh)
     expect(pkg.engines?.node).toBeDefined()
-    expect(skill).toContain(pkg.version)
+    for (const dep of ['@deepseek-ai/dsh-tools', '@deepseek-ai/dsh-system-prompt']) {
+      expect(pkg.peerDependencies?.[dep]).toContain('<0.5.0-0')
+      expect(pkg.peerDependencies?.[dep]).toContain('>=0.4.0-0')
+      expect(lock.packages?.['']?.peerDependencies?.[dep]).toBe(pkg.peerDependencies?.[dep])
+    }
+    expect(pkg.peerDependencies?.['@deepseek-ai/cordis']).toContain('>=4.2.2-alpha.0')
+    expect(pkg.peerDependencies?.['@deepseek-ai/schemastery']).toContain('>=3.20.2-alpha.0')
+    expect(lock.packages?.['']?.peerDependencies?.['@deepseek-ai/cordis']).toBe(pkg.peerDependencies?.['@deepseek-ai/cordis'])
+    expect(lock.packages?.['']?.peerDependencies?.['@deepseek-ai/schemastery']).toBe(pkg.peerDependencies?.['@deepseek-ai/schemastery'])
+    expect(readmeEn).toContain('Chat mode')
+    expect(readmeZh).toContain('聊天模式')
     expect(readmeEn).toContain(pkg.version)
     expect(readmeZh).toContain(pkg.version)
+    for (const code of GITHUB_ERROR_CODES) {
+      expect(readmeEn).toContain(code)
+      expect(readmeZh).toContain(code)
+    }
     expect(readmeEn).not.toContain('](RELEASE.md)')
     expect(readmeEn).not.toContain('](LICENSE)')
     expect(releaseDoc).not.toContain('C:\\Users\\')
@@ -482,14 +498,11 @@ describe('v0.2.2 audit regressions', () => {
     expect(pkg.files).not.toContain('README.zh.md')
     expect(readmeEn).not.toContain('plugin-web-github')
     expect(readmeZh).not.toContain('plugin-web-github')
-    expect(readmeEn).toContain('GITHUB_RATE_LIMITED')
-    expect(readmeEn).toContain('GITHUB_BAD_REQUEST')
-    expect(readmeZh).toContain('GITHUB_RATE_LIMITED')
-    expect(readmeZh).toContain('GITHUB_BAD_REQUEST')
     expect(readmeEn).toContain('releases')
     expect(readmeZh).toContain('releases')
     expect(skill).toContain('releases')
     expect(skill).toContain('api.github.com')
+    expect(Buffer.byteLength(skill, 'utf8')).toBeLessThan(1500)
     expect(releaseDoc).toContain('v' + pkg.version)
     expect(ciYml).toContain('node-version: 24')
     expect(releaseYml).toContain('node-version: 24')
@@ -898,5 +911,38 @@ describe('v0.2.6 releases support', () => {
       expect(r4.result.content[0]).toMatchObject({ type: 'text', text: expect.stringContaining('[GITHUB_BAD_REQUEST]') })
     }
     expect(fetchSpy).toHaveBeenCalledTimes(4)
+  })
+
+  it('exports strongly-typed GITHUB_ERROR_CODES and self-explanatory runtime hints for TLS, auth, and latest-release 404', async () => {
+    expect(plugin.GITHUB_ERROR_CODES).toEqual(GITHUB_ERROR_CODES)
+    expect(GITHUB_ERROR_CODES).toHaveLength(11)
+
+    vi.spyOn(globalThis, 'fetch').mockImplementationOnce(async () => {
+      const tlsErr = new Error('unable to verify leaf signature') as Error & { code?: string }
+      tlsErr.code = 'UNABLE_TO_VERIFY_LEAF_SIGNATURE'
+      throw new TypeError('fetch failed', { cause: tlsErr })
+    })
+    await expect(new GithubApiProvider().repo({ owner: 'a', repo: 'b' })).rejects.toMatchObject({
+      code: 'GITHUB_TLS_UNTRUSTED',
+      message: expect.stringContaining('never put NODE_OPTIONS or NODE_EXTRA_CA_CERTS in ~/.dsh/.env'),
+    })
+
+    vi.spyOn(globalThis, 'fetch').mockImplementationOnce(async () => jsonResponse({ message: 'Bad credentials' }, { status: 401 }))
+    await expect(new GithubApiProvider().search({ query: 'foo', kind: 'code', page: 1, perPage: 10 })).rejects.toMatchObject({
+      code: 'GITHUB_UNAUTHORIZED',
+      message: expect.stringContaining('GITHUB_TOKEN in ~/.dsh/.env'),
+    })
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => jsonResponse({ message: 'Not Found' }, { status: 404 }))
+    await expect(new GithubApiProvider().release({ owner: 'o', repo: 'r' })).rejects.toMatchObject({
+      code: 'GITHUB_NOT_FOUND',
+      message: expect.stringContaining('kind="releases"'),
+    })
+    const taggedErr: unknown = await new GithubApiProvider().release({ owner: 'o', repo: 'r', tag: 'v9.9.9' }).catch((err: unknown) => err)
+    expect(taggedErr).toBeInstanceOf(GithubError)
+    if (taggedErr instanceof GithubError) {
+      expect(taggedErr.code).toBe('GITHUB_NOT_FOUND')
+      expect(taggedErr.message).not.toContain('kind="releases"')
+    }
   })
 })

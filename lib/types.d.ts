@@ -201,15 +201,19 @@ export interface GithubProviderLike {
         readonly tag?: string;
     }, signal?: AbortSignal): Promise<GithubReleaseDetail>;
 }
+/** Complete machine-routable error code vocabulary emitted by this plugin. */
+export declare const GITHUB_ERROR_CODES: readonly ["GITHUB_API_ERROR", "GITHUB_BAD_REQUEST", "GITHUB_BAD_RESPONSE", "GITHUB_FILE_TOO_LARGE", "GITHUB_FORBIDDEN", "GITHUB_NOT_FOUND", "GITHUB_RATE_LIMITED", "GITHUB_REDIRECT_REFUSED", "GITHUB_REQUEST_FAILED", "GITHUB_TLS_UNTRUSTED", "GITHUB_UNAUTHORIZED"];
+/** Union of all structured error codes emitted by `GithubError`. */
+export type GithubErrorCode = (typeof GITHUB_ERROR_CODES)[number];
 /**
- * Typed plugin error with a machine-routable code and chained cause.
+ * Typed plugin error with a machine-routable error code union and chained cause.
  */
 export declare class GithubError extends Error {
     /** Machine-routable error code. */
-    readonly code: string;
+    readonly code: GithubErrorCode;
     /** The HTTP status the API answered with, when one applied. */
     readonly statusCode?: number;
-    constructor(message: string, code: string, options?: {
+    constructor(message: string, code: GithubErrorCode, options?: {
         cause?: unknown;
         statusCode?: number;
     });

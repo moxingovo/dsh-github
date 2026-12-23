@@ -184,16 +184,34 @@ export interface GithubProviderLike {
   release(request: { readonly owner: string; readonly repo: string; readonly tag?: string }, signal?: AbortSignal): Promise<GithubReleaseDetail>
 }
 
+/** Complete machine-routable error code vocabulary emitted by this plugin. */
+export const GITHUB_ERROR_CODES = [
+  'GITHUB_API_ERROR',
+  'GITHUB_BAD_REQUEST',
+  'GITHUB_BAD_RESPONSE',
+  'GITHUB_FILE_TOO_LARGE',
+  'GITHUB_FORBIDDEN',
+  'GITHUB_NOT_FOUND',
+  'GITHUB_RATE_LIMITED',
+  'GITHUB_REDIRECT_REFUSED',
+  'GITHUB_REQUEST_FAILED',
+  'GITHUB_TLS_UNTRUSTED',
+  'GITHUB_UNAUTHORIZED',
+] as const
+
+/** Union of all structured error codes emitted by `GithubError`. */
+export type GithubErrorCode = (typeof GITHUB_ERROR_CODES)[number]
+
 /**
- * Typed plugin error with a machine-routable code and chained cause.
+ * Typed plugin error with a machine-routable error code union and chained cause.
  */
 export class GithubError extends Error {
   /** Machine-routable error code. */
-  readonly code: string
+  readonly code: GithubErrorCode
   /** The HTTP status the API answered with, when one applied. */
   readonly statusCode?: number
 
-  constructor(message: string, code: string, options: { cause?: unknown; statusCode?: number } = {}) {
+  constructor(message: string, code: GithubErrorCode, options: { cause?: unknown; statusCode?: number } = {}) {
     super(message, options.cause === undefined ? undefined : { cause: options.cause })
     this.name = 'GithubError'
     this.code = code

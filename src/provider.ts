@@ -249,15 +249,28 @@ export class GithubApiProvider {
     const owner = assertSafeRepoSegment(request.owner, 'owner')
     const repo = assertSafeRepoSegment(request.repo, 'repo')
     const rawTag = request.tag?.trim()
+    const hasTag = rawTag !== undefined && rawTag.length > 0
     let endpoint: string
-    if (rawTag !== undefined && rawTag.length > 0) {
+    if (hasTag) {
       const tag = normalizeReleaseTag(rawTag)
       const encodedTag = tag.split('/').map(segment => encodeURIComponent(segment)).join('/')
       endpoint = '/repos/' + encodeURIComponent(owner) + '/' + encodeURIComponent(repo) + '/releases/tags/' + encodedTag
     } else {
       endpoint = '/repos/' + encodeURIComponent(owner) + '/' + encodeURIComponent(repo) + '/releases/latest'
     }
-    const data = await this.requestJson(endpoint, {}, signal)
+    let data: unknown
+    try {
+      data = await this.requestJson(endpoint, {}, signal)
+    } catch (error) {
+      if (!hasTag && error instanceof GithubError && error.code === 'GITHUB_NOT_FOUND') {
+        throw new GithubError(
+          error.message + '; use kind="releases" if the repo only has pre-releases',
+          'GITHUB_NOT_FOUND',
+          { cause: error, ...(error.statusCode === undefined ? {} : { statusCode: error.statusCode }) },
+        )
+      }
+      throw error
+    }
     return mapReleaseData(data)
   }
 
@@ -713,7 +726,7 @@ function requestFailure(cause: unknown, url: URL): GithubError {
       'A proxy, antivirus scanner, or a local GitHub accelerator is re-signing the connection with its own root certificate, ' +
       'and this runtime trusts only its built-in CA list, not the OS certificate store. ' +
       'Either make the runtime trust that root CA (start it with NODE_EXTRA_CA_CERTS pointing at the exported PEM, ' +
-      'or NODE_OPTIONS=--use-system-ca), or point baseUrl at an endpoint you control.',
+      'or NODE_OPTIONS=--use-system-ca; never put NODE_OPTIONS or NODE_EXTRA_CA_CERTS in ~/.dsh/.env), or point baseUrl at an endpoint you control.',
       'GITHUB_TLS_UNTRUSTED',
       { cause },
     )
@@ -744,7 +757,7 @@ function httpError(status: number, body: unknown, headers?: Headers): GithubErro
     if (parts.length > 0) rateInfo = ' [' + parts.join('; ') + ']'
   }
   switch (status) {
-    case 401: return new GithubError('github requires authentication for this data' + detail, 'GITHUB_UNAUTHORIZED', { statusCode: status })
+    case 401: return new GithubError('github requires authentication for this data' + detail + '; set a read-only GITHUB_TOKEN in ~/.dsh/.env', 'GITHUB_UNAUTHORIZED', { statusCode: status })
     case 403: return new GithubError('github denied the request (rate limit or permissions)' + detail + rateInfo, 'GITHUB_FORBIDDEN', { statusCode: status })
     case 404: return new GithubError('github could not find the requested resource' + detail, 'GITHUB_NOT_FOUND', { statusCode: status })
     case 422: return new GithubError('github rejected the request (HTTP 422)' + detail, 'GITHUB_API_ERROR', { statusCode: status })

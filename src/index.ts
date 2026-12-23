@@ -12,11 +12,12 @@ import { applyGithubGetTool, applyGithubSearchTool, GITHUB_FILE_MAX_CHARS } from
 
 export { GithubApiProvider, GITHUB_DEFAULT_BASE_URL, GITHUB_DEFAULT_REQUEST_TIMEOUT_MS, GITHUB_DEFAULT_USER_AGENT, GITHUB_PROVIDER_ID, GITHUB_SEARCH_MAX_PER_PAGE, GITHUB_SEARCH_RESULT_CAP, assertSafeRepoSegment, buildApiUrl, mapContentData, mapFileData, mapIssueCommentsData, mapIssueData, mapReleaseData, mapReleasesData, mapRepoData, mapSearchData, normalizeReleaseTag, normalizeRepoPath } from './provider.ts'
 export type { GithubApiProviderOptions } from './provider.ts'
-export { GithubError } from './types.ts'
+export { GITHUB_ERROR_CODES, GithubError } from './types.ts'
 export type {
   GithubContentResult,
   GithubDirEntry,
   GithubDirResult,
+  GithubErrorCode,
   GithubFileResult,
   GithubIssueComment,
   GithubIssueCommentsResult,

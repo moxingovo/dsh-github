@@ -4,6 +4,26 @@
 GitHub Release 正文。因此**顶部那一节的标题必须正好等于 `package.json` 的 version**
 (例如 `## 0.1.4`),并且这一节要自带完整叙述 —— 正文会一直取到下一个 `## ` 为止。
 
+## 0.2.7
+
+(2026-12-24) **适配 DeepSeek Harness `v0.4.0-alpha.1`、收紧 `GithubErrorCode` 强类型错误码联合、补齐运行时自解释提示并大幅精简运行期 `SKILL.md`**。
+
+### DeepSeek Harness `v0.4.0-alpha.1` 兼容升级
+
+- **放宽宿主与 npm 版本门禁**：`package.json` 的 `engines.dsh` 升级为 `">=0.1.0-0 <0.5.0-0"`（覆盖 0.1.0–0.4.x 并在 `0.5.0` 破坏性大版本拦截）；`@deepseek-ai/dsh-tools` 与 `@deepseek-ai/dsh-system-prompt` 的 `peerDependencies` 上界升至 `<0.5.0-0` 并补齐 `>=0.3.1-0` / `>=0.4.0-0` 分支；`@deepseek-ai/cordis` 与 `@deepseek-ai/schemastery` 分别追加 `>=4.2.2-alpha.0 <5.0.0` 与 `>=3.20.2-alpha.0 <4.0.0` 分支，兼容 `0.4.0-alpha.1` 的 patch 预发布 vendor 包。
+- **升级开发依赖与锁文件**：`devDependencies` 与 `package-lock.json` 升级至 `@deepseek-ai/dsh-{tools,system-prompt}@0.4.0-alpha.1`、`@deepseek-ai/cordis@~4.2.2-alpha.3` 与 `@deepseek-ai/schemastery@~3.20.2-alpha.3`；经对照 `0.3.0-rc.5` 与 `0.4.0-alpha.1` 上游全部 29 项升级指南与核心 SDK 源码核验，插件运行时代码零破坏性改动。
+
+### 强类型错误码、运行时自解释提示与 Skill 精简
+
+- **强类型错误码联合**：`src/types.ts` 新增并导出 `GITHUB_ERROR_CODES`（全部 11 个错误码常量）与 `GithubErrorCode` 联合类型，`GithubError.code` 从宽泛 `string` 收紧为 `GithubErrorCode`（并在 `src/index.ts` 重新导出）。
+- **运行时自解释错误提示**：`GITHUB_TLS_UNTRUSTED` 补齐严禁将 `NODE_OPTIONS` / `NODE_EXTRA_CA_CERTS` 写入 `~/.dsh/.env` 的警告；`GITHUB_UNAUTHORIZED` 附带 `~/.dsh/.env` 只读 `GITHUB_TOKEN` 配置指引；`release()` 省略 `tag` 遇 404 时在 `GITHUB_NOT_FOUND` 中附带 `use kind="releases" if the repo only has pre-releases` 提示。
+- **精简运行期 `SKILL.md`**：`skills/plugin-tool-github/SKILL.md` 删除与 `defineTool` 重复的工具参数清单、与运行时消息重复的 11 行错误码表及历史测试履历，由 6.7 KB 压缩至 1.4 KB（降幅 80%），仅保留检索/发版跨工具策略与“禁止匿名直连 `api.github.com`”越界回退红线。
+
+### 文档与防漂移单测
+
+- **补充 Chat 模式工具白名单说明**：在双语 README 中明确注明自 DSH `0.3.0-rc.3` 起内置聊天模式（Chat mode）仅放行 `web_search` 与 `web_fetch`，第三方插件工具需在标准模式（Standard mode）或 PTC 模式中使用。
+- **加固契约与回归单测**：`tests/github.test.ts` 扩充至 33 项，新增 `GITHUB_ERROR_CODES` 全量 11 项双语 README 覆盖巡检、`package.json` / `package-lock.json` 门禁一致性校验、精简 Skill 核心策略与体积校验，以及 TLS/401/无 tag release 404 自解释提示回归测试；针对 `@deepseek-ai/*@0.4.0-alpha.1` 运行 `npm run build`、`npm run typecheck`、`npm test`（33/33）全部通过。
+
 ## 0.2.6
 
 (2026-12-13) **`github_get` 新增 `releases` / `release` 只读能力（复用认证与限流保护）并补齐 Skill 越界回退规范**。
