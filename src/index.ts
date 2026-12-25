@@ -10,11 +10,16 @@ import z from '@deepseek-ai/schemastery'
 import { GithubApiProvider, GITHUB_DEFAULT_BASE_URL, GITHUB_DEFAULT_REQUEST_TIMEOUT_MS, GITHUB_DEFAULT_USER_AGENT, GITHUB_SEARCH_MAX_PER_PAGE } from './provider.ts'
 import { applyGithubGetTool, applyGithubSearchTool, GITHUB_FILE_MAX_CHARS } from './tools.ts'
 
-export { GithubApiProvider, GITHUB_DEFAULT_BASE_URL, GITHUB_DEFAULT_REQUEST_TIMEOUT_MS, GITHUB_DEFAULT_USER_AGENT, GITHUB_PROVIDER_ID, GITHUB_SEARCH_MAX_PER_PAGE, GITHUB_SEARCH_RESULT_CAP, assertSafeRepoSegment, buildApiUrl, mapContentData, mapFileData, mapIssueCommentsData, mapIssueData, mapReleaseData, mapReleasesData, mapRepoData, mapSearchData, normalizeReleaseTag, normalizeRepoPath } from './provider.ts'
-export type { GithubApiProviderOptions } from './provider.ts'
+export { GithubApiProvider, GITHUB_DEFAULT_BASE_URL, GITHUB_DEFAULT_REQUEST_TIMEOUT_MS, GITHUB_DEFAULT_USER_AGENT, GITHUB_ETAG_CACHE_MAX_BYTES, GITHUB_ETAG_CACHE_MAX_ENTRIES, GITHUB_PROVIDER_ID, GITHUB_RAW_FILE_MAX_BYTES, GITHUB_SEARCH_MAX_PER_PAGE, GITHUB_SEARCH_RESULT_CAP, assertSafeRepoSegment, buildApiUrl, mapCommitDetailData, mapCommitsData, mapCompareData, mapContentData, mapDiffFiles, mapFileData, mapIssueCommentsData, mapIssueData, mapPrData, mapPrFilesData, mapPrReviewCommentsData, mapReleaseData, mapReleasesData, mapRepoData, mapSearchData, mapTreeData, normalizeGitRef, normalizeReleaseTag, normalizeRepoPath, parseGithubUrl, patchSkipReason } from './provider.ts'
+export type { GithubApiProviderOptions, ParsedGithubUrl } from './provider.ts'
 export { GITHUB_ERROR_CODES, GithubError } from './types.ts'
 export type {
+  GithubCommitDetail,
+  GithubCommitSummary,
+  GithubCommitsResult,
+  GithubCompareResult,
   GithubContentResult,
+  GithubDiffFile,
   GithubDirEntry,
   GithubDirResult,
   GithubErrorCode,
@@ -22,6 +27,10 @@ export type {
   GithubIssueComment,
   GithubIssueCommentsResult,
   GithubIssueDetail,
+  GithubPrDetail,
+  GithubPrFilesResult,
+  GithubPrReviewComment,
+  GithubPrReviewCommentsResult,
   GithubProviderLike,
   GithubReleaseAsset,
   GithubReleaseDetail,
@@ -29,33 +38,45 @@ export type {
   GithubRepoDetail,
   GithubSearchItem,
   GithubSearchKind,
+  GithubSearchOrder,
   GithubSearchRequest,
   GithubSearchResult,
+  GithubTreeEntry,
+  GithubTreeResult,
 } from './types.ts'
 export {
   GITHUB_COMMENTS_MAX_CHARS,
+  GITHUB_DIFF_MAX_CHARS,
   GITHUB_FILE_MAX_CHARS,
+  GITHUB_LIST_DEFAULT_PER_PAGE,
   GITHUB_RELEASES_DEFAULT_PER_PAGE,
   GITHUB_RELEASES_MAX_CHARS,
   GITHUB_RELEASE_MAX_CHARS,
   GITHUB_SEARCH_DEFAULT_PER_PAGE,
   applyGithubGetTool,
   applyGithubSearchTool,
+  formatCommitDetailOutput,
+  formatCommitsOutput,
+  formatCompareOutput,
   formatDirOutput,
   formatFileOutput,
   formatIssueCommentsOutput,
   formatIssueOutput,
+  formatPrFilesOutput,
+  formatPrOutput,
+  formatPrReviewCommentsOutput,
   formatReleaseOutput,
   formatReleasesOutput,
   formatRepoOutput,
   formatSearchOutput,
+  formatTreeOutput,
   githubFileOutput,
   parseGetArgs,
   parseSearchArgs,
   rethrowGithubToolError,
   safeSlice,
 } from './tools.ts'
-export type { GithubFileOutput, GithubGetKind, GithubSearchOutput, GithubSearchOutputItem } from './tools.ts'
+export type { GithubFileOutput, GithubGetKind, GithubSearchOutput, GithubSearchOutputItem, ParsedGetArgs } from './tools.ts'
 
 /** Cordis plugin name used by loader diagnostics. */
 export const name = 'dsh-plugin-github'
@@ -73,8 +94,13 @@ export const DEFAULT_TOKEN_ENV = 'GITHUB_TOKEN'
 export interface Config {
   /** API base URL override; defaults to api.github.com. */
   baseUrl?: string
-  /** Literal Bearer token; prefer tokenEnv so no secret enters config files. */
+  /** Literal Bearer token; prefer tokenFile or tokenEnv so no secret enters config files. */
   token?: string
+  /**
+   * File holding a read-only GitHub token. Re-read asynchronously on every
+   * request, so rotating the token needs no restart; unreadable files fall through.
+   */
+  tokenFile?: string
   /** Environment variable naming the token; defaults to GITHUB_TOKEN. */
   tokenEnv?: string
   /** User-Agent header. */
@@ -92,6 +118,7 @@ export interface Config {
 export const Config: z<Config> = z.object({
   baseUrl: z.string(),
   token: z.string().role('secret'),
+  tokenFile: z.string(),
   tokenEnv: z.string().default(DEFAULT_TOKEN_ENV),
   userAgent: z.string(),
   requestTimeoutMs: z.number().min(1).default(GITHUB_DEFAULT_REQUEST_TIMEOUT_MS),
@@ -111,7 +138,7 @@ function configured(value: string | undefined): string | undefined {
 }
 
 /** The model-facing guidance registered with the system prompt. */
-const GUIDANCE = 'Use github_search to find GitHub repositories, issues/PRs, or code (requires token); follow up with github_get to read one repository, issue, issue_comments, dir, file, releases list, or release detail in full. Cite the GitHub URL as a markdown link when you use its content.'
+const GUIDANCE = 'Use github_search to find GitHub repositories, issues/PRs, or code (requires token); follow up with github_get (by kind+owner+repo or url) to read repo, issue, issue_comments, pr, pr_files, pr_review_comments, commits, commit, compare, tree, dir, file (with optional startLine/endLine), releases, or release in full. Cite the GitHub URL as a markdown link when you use its content.'
 
 /**
  * Register both GitHub tools and the system prompt section against a
@@ -133,12 +160,13 @@ export function apply(ctx: Context, config: Config): void {
     }
   }
   const literalToken = configured(resolved.token)
+  const tokenFile = configured(resolved.tokenFile)
   const tokenEnvName = configured(resolved.tokenEnv)
-  const envToken = tokenEnvName === undefined ? undefined : configured(process.env[tokenEnvName])
-  const tokenValue = literalToken ?? envToken
   const provider = new GithubApiProvider({
     baseUrl: baseUrl ?? GITHUB_DEFAULT_BASE_URL,
-    ...tokenValue === undefined ? {} : { token: tokenValue },
+    ...literalToken === undefined ? {} : { token: literalToken },
+    ...tokenFile === undefined ? {} : { tokenFile },
+    ...tokenEnvName === undefined ? {} : { tokenEnv: tokenEnvName },
     userAgent: configured(resolved.userAgent) ?? GITHUB_DEFAULT_USER_AGENT,
     requestTimeoutMs: resolved.requestTimeoutMs,
   })

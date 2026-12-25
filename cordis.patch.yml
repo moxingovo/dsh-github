@@ -6,7 +6,9 @@
       config:
         # 可选：自定义 GitHub API 基地址（支持 GitHub Enterprise 或带路径前缀反代）
         # baseUrl: https://api.github.com
-        # 可选：GitHub 只读 fine-grained token 的环境变量名；留空则匿名（60 次/小时）
+        # 可选：存放 GitHub 只读 fine-grained token 的文件路径（每次请求热读取，优先于 tokenEnv）
+        # tokenFile: ~/.dsh/github-token.txt
+        # 可选：GitHub 只读 fine-grained token 的环境变量名（每次请求动态读取）；留空则匿名（60 次/小时）
         tokenEnv: GITHUB_TOKEN
         # 单请求超时（毫秒）
         requestTimeoutMs: 30000

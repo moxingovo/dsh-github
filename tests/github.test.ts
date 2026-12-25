@@ -1,5 +1,6 @@
 /** dsh-github plugin tests against the published @deepseek-ai peer deps. */
-import { readFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import ToolRuntime, { defineTool } from '@deepseek-ai/dsh-tools'
@@ -7,9 +8,9 @@ import type { ToolDefinition, ToolRegistry } from '@deepseek-ai/dsh-tools'
 import { NativeToolRegistry } from '@deepseek-ai/dsh-tools/pipeline'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { GithubApiProvider, buildApiUrl, mapContentData, mapFileData, mapIssueCommentsData, mapIssueData, mapReleaseData, mapReleasesData, mapRepoData, mapSearchData, normalizeReleaseTag, normalizeRepoPath } from '../src/provider.ts'
+import { GithubApiProvider, buildApiUrl, mapCommitDetailData, mapCommitsData, mapCompareData, mapContentData, mapFileData, mapIssueCommentsData, mapIssueData, mapPrData, mapPrFilesData, mapPrReviewCommentsData, mapReleaseData, mapReleasesData, mapRepoData, mapSearchData, mapTreeData, normalizeGitRef, normalizeReleaseTag, normalizeRepoPath, parseGithubUrl } from '../src/provider.ts'
 import { GITHUB_ERROR_CODES, GithubError } from '../src/types.ts'
-import { formatDirOutput, formatFileOutput, formatIssueCommentsOutput, formatIssueOutput, formatReleaseOutput, formatReleasesOutput, formatRepoOutput, formatSearchOutput, githubFileOutput, parseGetArgs, parseSearchArgs, safeSlice } from '../src/tools.ts'
+import { formatCommitDetailOutput, formatCommitsOutput, formatCompareOutput, formatDirOutput, formatFileOutput, formatIssueCommentsOutput, formatIssueOutput, formatPrFilesOutput, formatPrOutput, formatPrReviewCommentsOutput, formatReleaseOutput, formatReleasesOutput, formatRepoOutput, formatSearchOutput, formatTreeOutput, githubFileOutput, parseGetArgs, parseSearchArgs, safeSlice } from '../src/tools.ts'
 import * as plugin from '../src/index.ts'
 
 function jsonResponse(body: unknown, init: ResponseInit = {}): Response {
@@ -492,6 +493,12 @@ describe('v0.2.2 audit regressions', () => {
     }
     expect(readmeEn).not.toContain('](RELEASE.md)')
     expect(readmeEn).not.toContain('](LICENSE)')
+    expect(readmeEn).not.toContain('TLS caveat under Skills')
+    expect(readmeZh).not.toContain('见技能里的 TLS 说明')
+    expect(readmeEn).toContain('tokenFile')
+    expect(readmeZh).toContain('tokenFile')
+    expect(skill).toContain('pr_files')
+    expect(skill).toContain('tree')
     expect(releaseDoc).not.toContain('C:\\Users\\')
     expect(releaseDoc).not.toMatch(/^\s*git add \.\s*$/m)
     expect(pkg.files).toContain('README.md')
@@ -944,5 +951,250 @@ describe('v0.2.6 releases support', () => {
       expect(taggedErr.code).toBe('GITHUB_NOT_FOUND')
       expect(taggedErr.message).not.toContain('kind="releases"')
     }
+  })
+})
+
+describe('v0.3.0 enhancements and regressions', () => {
+  it('supports pr, pr_files (skipping lockfiles/binaries), pr_review_comments, commits, commit, compare, and tree end to end', async () => {
+    const ctx = await createTestContext()
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const u = String(input)
+      if (u.endsWith('/pulls/42')) {
+        return jsonResponse({
+          number: 42,
+          title: 'Add caching',
+          body: 'Implements ETag caching.',
+          state: 'open',
+          draft: false,
+          merged: false,
+          mergeable_state: 'clean',
+          user: { login: 'alice' },
+          base: { ref: 'main', sha: '1111111aaaa' },
+          head: { ref: 'feat/cache', sha: '2222222bbbb' },
+          additions: 120,
+          deletions: 15,
+          changed_files: 3,
+          commits: 2,
+          comments: 1,
+          review_comments: 2,
+          labels: [{ name: 'enhancement' }],
+          html_url: 'https://github.com/o/r/pull/42',
+          created_at: '2026-12-20T10:00:00Z',
+          updated_at: '2026-12-21T10:00:00Z',
+        })
+      }
+      if (u.includes('/pulls/42/files')) {
+        return jsonResponse([
+          { filename: 'src/cache.ts', status: 'added', additions: 50, deletions: 0, changes: 50, patch: '@@ -0,0 +1,2 @@\n+export const x = 1' },
+          { filename: 'package-lock.json', status: 'modified', additions: 400, deletions: 200, changes: 600, patch: 'huge lock diff' },
+          { filename: 'assets/logo.png', status: 'added', additions: 0, deletions: 0, changes: 0 },
+        ], { headers: { 'x-github-request-id': 'req-files' } })
+      }
+      if (u.includes('/pulls/42/comments')) {
+        return jsonResponse([
+          {
+            id: 99,
+            user: { login: 'bob' },
+            body: 'Consider bounding byte size too.',
+            path: 'src/cache.ts',
+            line: 12,
+            side: 'RIGHT',
+            commit_id: '2222222bbbb',
+            diff_hunk: '@@ -1,3 +1,5 @@\n+export const x = 1',
+            html_url: 'https://github.com/o/r/pull/42#discussion_r99',
+            created_at: '2026-12-21T11:00:00Z',
+            updated_at: '2026-12-21T11:00:00Z',
+            reactions: { total_count: 2 },
+          },
+        ], { headers: { 'x-github-request-id': 'req-rc' } })
+      }
+      if (u.includes('/commits/abc1234')) {
+        return jsonResponse({
+          sha: 'abc1234def',
+          html_url: 'https://github.com/o/r/commit/abc1234def',
+          author: { login: 'alice' },
+          commit: { message: 'feat: cache', author: { name: 'Alice', date: '2026-12-20T10:00:00Z' } },
+          parents: [{ sha: '0000000111' }],
+          stats: { additions: 10, deletions: 2, total: 12 },
+          files: [{ filename: 'src/cache.ts', status: 'modified', additions: 10, deletions: 2, changes: 12, patch: '@@ -1 +1 @@\n-a\n+b' }],
+        })
+      }
+      if (u.includes('/commits?')) {
+        return jsonResponse([
+          { sha: 'abc1234def', html_url: 'https://github.com/o/r/commit/abc1234def', author: { login: 'alice' }, commit: { message: 'feat: cache\n\nbody', author: { date: '2026-12-20T10:00:00Z' } } },
+        ], { headers: { 'x-github-request-id': 'req-cm' } })
+      }
+      if (u.includes('/compare/v0.2.7...main')) {
+        return jsonResponse({
+          status: 'ahead',
+          ahead_by: 2,
+          behind_by: 0,
+          total_commits: 2,
+          html_url: 'https://github.com/o/r/compare/v0.2.7...main',
+          commits: [{ sha: 'abc1234def', html_url: 'https://github.com/o/r/commit/abc1234def', author: { login: 'alice' }, commit: { message: 'feat: cache', author: { date: '2026-12-20T10:00:00Z' } } }],
+          files: [{ filename: 'src/cache.ts', status: 'added', additions: 50, deletions: 0, changes: 50, patch: '@@ -0,0 +1 @@\n+x' }],
+        })
+      }
+      if (u.includes('/git/trees/main?recursive=1')) {
+        return jsonResponse({
+          sha: 'tree123',
+          truncated: false,
+          tree: [
+            { path: 'src', type: 'tree', size: 0, sha: 't1' },
+            { path: 'src/index.ts', type: 'blob', size: 120, sha: 'b1' },
+            { path: 'src/deep/nested.ts', type: 'blob', size: 80, sha: 'b2' },
+            { path: 'README.md', type: 'blob', size: 50, sha: 'b3' },
+          ],
+        })
+      }
+      throw new Error('unexpected url: ' + u)
+    })
+
+    await (ctx.plugin(plugin, {})).await()
+    const batch = await ctx.tools.execute({
+      signal: new AbortController().signal,
+      calls: [
+        { type: 'tool-call', id: 'c-pr' as never, name: 'github_get', arguments: JSON.stringify({ url: 'https://github.com/o/r/pull/42' }) },
+        { type: 'tool-call', id: 'c-files' as never, name: 'github_get', arguments: JSON.stringify({ kind: 'pr_files', owner: 'o', repo: 'r', number: 42 }) },
+        { type: 'tool-call', id: 'c-rc' as never, name: 'github_get', arguments: JSON.stringify({ kind: 'pr_review_comments', owner: 'o', repo: 'r', number: 42 }) },
+        { type: 'tool-call', id: 'c-commits' as never, name: 'github_get', arguments: JSON.stringify({ kind: 'commits', owner: 'o', repo: 'r', ref: 'main', path: 'src' }) },
+        { type: 'tool-call', id: 'c-commit' as never, name: 'github_get', arguments: JSON.stringify({ kind: 'commit', owner: 'o', repo: 'r', ref: 'abc1234' }) },
+        { type: 'tool-call', id: 'c-cmp' as never, name: 'github_get', arguments: JSON.stringify({ url: 'https://github.com/o/r/compare/v0.2.7...main' }) },
+        { type: 'tool-call', id: 'c-tree' as never, name: 'github_get', arguments: JSON.stringify({ kind: 'tree', owner: 'o', repo: 'r', ref: 'main', path: 'src', maxDepth: 1 }) },
+      ],
+    })
+    for (const res of batch.results) {
+      expect(res.result.isError).toBe(false)
+    }
+    const texts = batch.results.map(r => (!r.result.isError && r.result.content[0]?.type === 'text') ? r.result.content[0].text : '')
+    expect(texts[0]).toContain('Branches: feat/cache (2222222) -> main (1111111)')
+    expect(texts[1]).toContain('export const x = 1')
+    expect(texts[1]).toContain('(patch omitted: lockfile)')
+    expect(texts[1]).toContain('(patch omitted: binary)')
+    expect(texts[2]).toContain('src/cache.ts:12')
+    expect(texts[2]).toContain('Consider bounding byte size too.')
+    expect(texts[3]).toContain('`abc1234` feat: cache')
+    expect(texts[4]).toContain('Commit abc1234def')
+    expect(texts[5]).toContain('Compare o/r: v0.2.7...main')
+    expect(texts[6]).toContain('src/index.ts')
+    expect(texts[6]).not.toContain('src/deep/nested.ts')
+  })
+
+  it('supports line-range file reads and raw media fallback for 1MB-5MB files while guarding >5MB', async () => {
+    const lineOut = githubFileOutput({ path: 'a.ts', htmlUrl: 'https://github.com/o/r/blob/main/a.ts', size: 30, content: 'line1\nline2\nline3\nline4' }, 10_000, 2, 3)
+    expect(lineOut.startLine).toBe(2)
+    expect(lineOut.endLine).toBe(3)
+    expect(lineOut.totalLines).toBe(4)
+    expect(lineOut.content).toBe('L2: line2\nL3: line3')
+    expect(formatFileOutput(lineOut)).toContain('lines 2-3 of 4')
+
+    const seenAccepts: string[] = []
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (_input, init) => {
+      const accept = ((init?.headers as Record<string, string>)?.accept) ?? ''
+      seenAccepts.push(accept)
+      if (accept === 'application/vnd.github.raw+json') {
+        return new Response('alpha\nbeta\ngamma', { status: 200, headers: { 'content-length': '16' } })
+      }
+      return jsonResponse({ type: 'file', path: 'big.txt', size: 1_500_000, encoding: 'none', content: '', html_url: 'https://github.com/o/r/blob/main/big.txt' })
+    })
+    const res = await new GithubApiProvider().file({ owner: 'o', repo: 'r', path: 'big.txt' })
+    expect(res.entryType).toBe('file')
+    if (res.entryType === 'file') expect(res.content).toBe('alpha\nbeta\ngamma')
+    expect(seenAccepts).toEqual(['application/vnd.github+json', 'application/vnd.github.raw+json'])
+
+    vi.restoreAllMocks()
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () =>
+      jsonResponse({ type: 'file', path: 'huge.txt', size: 6 * 1024 * 1024, encoding: 'none', content: '' }),
+    )
+    await expect(new GithubApiProvider().file({ owner: 'o', repo: 'r', path: 'huge.txt' })).rejects.toMatchObject({ code: 'GITHUB_FILE_TOO_LARGE' })
+  })
+
+  it('reuses cached responses on HTTP 304 ETag hits and maps 403 remaining=0 to GITHUB_RATE_LIMITED', async () => {
+    const seenIfNoneMatch: (string | undefined)[] = []
+    let callCount = 0
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (_input, init) => {
+      callCount++
+      const headers = init?.headers as Record<string, string>
+      seenIfNoneMatch.push(headers['if-none-match'])
+      if (headers['if-none-match'] === '"etag-v1"') {
+        return new Response(null, { status: 304 })
+      }
+      return jsonResponse(
+        { full_name: 'o/r', html_url: 'https://github.com/o/r', stargazers_count: 77, default_branch: 'main' },
+        { status: 200, headers: { etag: '"etag-v1"' } },
+      )
+    })
+
+    const provider = new GithubApiProvider()
+    const first = await provider.repo({ owner: 'o', repo: 'r' })
+    const second = await provider.repo({ owner: 'o', repo: 'r' })
+    expect(first.stars).toBe(77)
+    expect(second.stars).toBe(77)
+    expect(callCount).toBe(2)
+    expect(seenIfNoneMatch).toEqual([undefined, '"etag-v1"'])
+
+    vi.restoreAllMocks()
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => jsonResponse(
+      { message: 'API rate limit exceeded for 1.2.3.4' },
+      { status: 403, headers: { 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': '1700000000' } },
+    ))
+    await expect(new GithubApiProvider().repo({ owner: 'o', repo: 'r' })).rejects.toMatchObject({ code: 'GITHUB_RATE_LIMITED', statusCode: 403 })
+
+    vi.restoreAllMocks()
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => jsonResponse(
+      { message: 'You have exceeded a secondary rate limit. Please wait a few minutes before you try again.' },
+      { status: 403, headers: { 'x-ratelimit-remaining': '4999', 'retry-after': '60' } },
+    ))
+    await expect(new GithubApiProvider().repo({ owner: 'o', repo: 'r' })).rejects.toMatchObject({ code: 'GITHUB_RATE_LIMITED', statusCode: 403 })
+
+    vi.restoreAllMocks()
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => jsonResponse(
+      { message: 'Resource not accessible by integration' },
+      { status: 403, headers: { 'x-ratelimit-remaining': '4999' } },
+    ))
+    await expect(new GithubApiProvider().repo({ owner: 'o', repo: 'r' })).rejects.toMatchObject({ code: 'GITHUB_FORBIDDEN', statusCode: 403 })
+  })
+
+  it('re-reads tokenFile dynamically on every request, forwards search sort/order, and validates parseGithubUrl/normalizeGitRef', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'dsh-gh-tok-'))
+    const tokenFile = join(dir, 'token.txt')
+    try {
+      writeFileSync(tokenFile, 'tok-one\n')
+      const seenAuths: string[] = []
+      const seenUrls: string[] = []
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+        seenUrls.push(String(input))
+        seenAuths.push(((init?.headers as Record<string, string>).authorization) ?? '')
+        return jsonResponse({ total_count: 0, items: [] }, { headers: { etag: '"e1"' } })
+      })
+      const provider = new GithubApiProvider({ tokenFile })
+      await provider.search({ query: 'mcp', kind: 'repositories', sort: 'stars', order: 'desc', page: 1, perPage: 10 })
+      writeFileSync(tokenFile, 'tok-two\n')
+      await provider.repo({ owner: 'o', repo: 'r' })
+      expect(seenAuths).toEqual(['Bearer tok-one', 'Bearer tok-two'])
+      expect(seenUrls[0]).toContain('sort=stars')
+      expect(seenUrls[0]).toContain('order=desc')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+
+    expect(parseGithubUrl('https://github.com/o/r/blob/main/src/index.ts')).toEqual({
+      kind: 'file', owner: 'o', repo: 'r', ref: 'main', path: 'src/index.ts',
+    })
+    expect(parseGithubUrl('https://github.com/o/r/releases/tag/v1.0.0')).toEqual({
+      kind: 'release', owner: 'o', repo: 'r', tag: 'v1.0.0',
+    })
+    expect(() => normalizeGitRef('../bad', 'ref')).toThrow(GithubError)
+    expect(() => parseGetArgs({ kind: 'file', owner: 'o', repo: 'r', path: 'a.ts', startLine: 10, endLine: 5 })).toThrow(GithubError)
+    expect(parseSearchArgs({ query: 'ts', sort: 'updated', order: 'asc' }, 30)).toEqual({
+      query: 'ts', kind: 'repositories', page: 1, perPage: 10, sort: 'updated', order: 'asc',
+    })
+    expect(formatPrOutput(mapPrData({ number: 1, title: 'T', state: 'open', user: { login: 'u' }, base: { ref: 'main', sha: '1111111' }, head: { ref: 'dev', sha: '2222222' } }))).toContain('Pull request #1: T')
+    expect(formatPrFilesOutput(mapPrFilesData([], 'o', 'r', 1, 1, 20))).toContain('No changed files')
+    expect(formatPrReviewCommentsOutput(mapPrReviewCommentsData([], 'o', 'r', 1, 1, 20))).toContain('No inline review comments')
+    expect(formatCommitsOutput(mapCommitsData([], 'o', 'r', 1, 20))).toContain('No commits found')
+    expect(formatCommitDetailOutput(mapCommitDetailData({ sha: 'abc1234', commit: { message: 'init' }, files: [] }))).toContain('Commit abc1234')
+    expect(formatCompareOutput(mapCompareData({ status: 'identical', commits: [], files: [] }, 'o', 'r', 'a', 'b'))).toContain('Compare o/r: a...b')
+    expect(formatTreeOutput(mapTreeData({ sha: 's', tree: [] }, 'o', 'r', 'main'))).toContain('(Empty tree)')
   })
 })

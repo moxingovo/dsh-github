@@ -5,18 +5,17 @@
 为 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) 打造的 **GitHub 检索插件**。
 安装后 Agent 获得两个工具：
 
-- `github_search` —— 用 GitHub 原生搜索语法查找仓库、issue/PR 与代码（`code` 需配置 token，例如
+- `github_search` —— 用 GitHub 原生搜索语法查找仓库、issue/PR 与代码（`code` 需配置 token，支持 `sort`/`order`，例如
   `repo:vercel/next.js is:issue`、`agent harness language:typescript`）。
-- `github_get` —— 完整读取一项资源：仓库元数据（`repo`）、issue 或拉取请求正文（`issue`）、
-  issue/PR 评论分页（`issue_comments`）、目录列表（`dir`）、文件解码内容（`file`，可指定分支/标签；
-  若路径是目录会自动返回目录列表）、Release 分页列表（`releases`，含 pre-release）或单条 Release 详情（`release`，可按 `tag` 或查最新正式版）。
+- `github_get` —— 通过 `kind` + `owner`/`repo` 或快捷 `url` 完整读取一项资源：仓库元数据（`repo`）、issue/PR 正文（`issue`）、
+  issue/PR 评论分页（`issue_comments`）、PR 元数据（`pr`）、PR 改动文件与受控 diff（`pr_files`，自动跳过锁文件/二进制）、行内代码评审评论（`pr_review_comments`）、提交历史（`commits`）、单条提交详情（`commit`）、两版本/分支对比（`compare`）、递归目录树（`tree`）、目录列表（`dir`）、文件解码内容（`file`，支持 `startLine`/`endLine` 按行截取及 1–5 MB raw 流式回退；路径是目录时自动列目录）、Release 分页列表（`releases`）或单条 Release 详情（`release`）。
 
-默认匿名可用（每 IP 每小时 60 次）。配置只读 fine-grained token 后解锁代码搜索并提升到每小时
+默认匿名可用（每 IP 每小时 60 次，内置有界 `ETag`/`304` 缓存复查不扣配额）。配置只读 fine-grained token 后解锁代码搜索并提升到每小时
 5000 次。只读设计：插件不会创建 issue、发评论或写代码。
 
 > 非官方社区插件，与 DeepSeek、GitHub 官方均无关。
 >
-> **Harness 兼容性**：**0.2.7** 已针对 **DeepSeek Harness 0.4.0-alpha.1**（`@deepseek-ai/cordis@4.2.2-alpha.3`、`@deepseek-ai/schemastery@3.20.2-alpha.3`）完成全量类型检查（含 `tests/`）与离线测试，并声明 `engines.dsh: ">=0.1.0-0 <0.5.0-0"` 覆盖 0.1.0–0.4.x 范围；本系列早期版本已在 **0.2.2-rc.5**、**0.2.0-rc.2**、**0.1.7-rc.2** 与 **0.1.6-alpha.2** 上实机验证。
+> **Harness 兼容性**：**0.3.0** 已针对 **DeepSeek Harness 0.4.0-alpha.1**（`@deepseek-ai/cordis@4.2.2-alpha.3`、`@deepseek-ai/schemastery@3.20.2-alpha.3`）完成全量类型检查（含 `tests/`）与离线测试，并声明 `engines.dsh: ">=0.1.0-0 <0.5.0-0"` 覆盖 0.1.0–0.4.x 范围；本系列早期版本已在 **0.2.2-rc.5**、**0.2.0-rc.2**、**0.1.7-rc.2** 与 **0.1.6-alpha.2** 上实机验证。
 > 版本对照见[兼容性](#兼容性)。
 
 ## 安装
@@ -54,8 +53,9 @@ GITHUB_TOKEN=github_pat_...
 | 键 | 默认 | 含义 |
 |---|---|---|
 | `baseUrl` | `https://api.github.com` | API 主机（必须是 http/https URL）。 |
-| `token` | — | 字面量 token（secret；优先用 `tokenEnv`）。 |
-| `tokenEnv` | `GITHUB_TOKEN` | 存放可选 token 的环境变量名。 |
+| `token` | — | 字面量 token（secret；优先用 `tokenFile` 或 `tokenEnv`）。 |
+| `tokenFile` | — | 存放只读 token 的文件路径；每次请求异步热读取，换 token 无需重启（优先于 `tokenEnv`）。 |
+| `tokenEnv` | `GITHUB_TOKEN` | 存放可选 token 的环境变量名（每次请求动态读取）。 |
 | `userAgent` | `dsh-github` | User-Agent 头。 |
 | `requestTimeoutMs` | `30000` | 单请求超时（毫秒）。 |
 | `searchMaxPerPage` | `30` | `github_search` 页大小上限（API 上限 100）。 |
@@ -76,9 +76,9 @@ GITHUB_TOKEN=github_pat_...
 
 ## 工具与错误码
 
-`github_search` 参数：`query`（必填）、`kind`（默认 `repositories`，或 `issues` —— 含拉取请求，或 `code` —— 代码搜索需 token）、
-`page`、`perPage`（默认 `min(10, searchMaxPerPage)`，受 `searchMaxPerPage` 控制，默认上限 30，API 上限 100）。`github_get` 参数：`kind`（`repo` | `issue` | `issue_comments` | `file` | `dir` | `releases` | `release`）、`owner`、
-`repo`，`issue`/`issue_comments` 另需 `number`（评论可选 `page`/`perPage`），`file` 需 `path`（`dir` 的 `path` 可选，默认根目录，均可带 `ref`），`releases` 可选 `page`/`perPage`（默认 10，上限 50），`release` 可选 `tag`（省略或仅空白字符均视为留空，查最新正式版）。文件路径与 Release 标签均逐段百分号编码，含空格、
+`github_search` 参数：`query`（必填）、`kind`（默认 `repositories`，或 `issues` —— 含拉取请求，或 `code` —— 代码搜索需 token）、可选 `sort`/`order`（`desc` | `asc`）、
+`page`、`perPage`（默认 `min(10, searchMaxPerPage)`，受 `searchMaxPerPage` 控制，默认上限 30，API 上限 100）。`github_get` 参数：`kind`（`repo` | `issue` | `issue_comments` | `pr` | `pr_files` | `pr_review_comments` | `commits` | `commit` | `compare` | `tree` | `file` | `dir` | `releases` | `release`）、`owner`、
+`repo`（或快捷 `url`），按资源类型搭配 `number`、`path`、`ref`、`base`/`head`、`startLine`/`endLine`、`maxDepth`、`author`/`since`/`until`、`page`/`perPage` 与 `tag`。文件路径、Git ref 与 Release 标签均逐段百分号编码，含空格、
 中文、`#`、`?` 都能读；带 `ref` 时返回的 `htmlUrl` 指向该版本而不是 HEAD。
 
 工具以结构化错误失败并携带下列代码：
@@ -86,18 +86,18 @@ GITHUB_TOKEN=github_pat_...
 | 代码 | 含义 |
 |---|---|
 | `GITHUB_UNAUTHORIZED` | 401 —— 需要 token（典型是代码搜索）。 |
-| `GITHUB_FORBIDDEN` | 403 —— 速率限制或权限不足（透出 `x-ratelimit-remaining` 与重置时间）。 |
-| `GITHUB_RATE_LIMITED` | 429 —— 二级速率限制（透出 `retry-after` 秒数与限流头）。 |
+| `GITHUB_FORBIDDEN` | 403 —— 权限不足或访问受限（存在时附带限流头）。 |
+| `GITHUB_RATE_LIMITED` | 429 或 403 速率限流——含主配额耗尽（`x-ratelimit-remaining: 0`）与次级限流（`retry-after` / abuse limit），透出重试与重置时间。 |
 | `GITHUB_NOT_FOUND` | 404 —— 仓库、issue、路径或 release 标签不存在（全 pre-release 仓库省略 `tag` 查 `/releases/latest` 也会 404，改用 `kind="releases"`）。 |
-| `GITHUB_BAD_REQUEST` | 参数非法（如非法数字参数、`dir` 指向文件）或路径穿越拦截（`owner`/`repo`/`path`/`tag` 含空段、`.` 或 `..`）。 |
+| `GITHUB_BAD_REQUEST` | 参数非法（如非法数字参数、`url`/`startLine`/`endLine` 非法、`dir` 指向文件）或路径/ref 穿越拦截（空段、`.` 或 `..`）。 |
 | `GITHUB_API_ERROR` | 422 请求被拒（如搜索语法非法），或其它非 2xx（含反代 HTML 错误页，保留原始 HTTP 状态语义）。 |
 | `GITHUB_BAD_RESPONSE` | HTTP 2xx 响应体不是合法 JSON（常见于反代配置错误返回 HTML 页）。 |
 | `GITHUB_REDIRECT_REFUSED` | 出现重定向被拒 —— 凭据安全保护生效。 |
-| `GITHUB_TLS_UNTRUSTED` | HTTPS 被代理/杀软/本地加速器在中间重签，而本运行时只信内置 CA 清单——见技能里的 TLS 说明。 |
+| `GITHUB_TLS_UNTRUSTED` | HTTPS 被代理/杀软/本地加速器重签，而本运行时只信内置 CA —— 启动环境设置 `NODE_EXTRA_CA_CERTS` 或 `NODE_OPTIONS=--use-system-ca`（**勿写入** `~/.dsh/.env`），或改用自有反代 `baseUrl`。 |
 | `GITHUB_REQUEST_FAILED` | 网络失败，含超时（瞬断自动重试一次；消息附底层 code 如 `[ECONNREFUSED]`）。 |
-| `GITHUB_FILE_TOO_LARGE` | API 不下发超过 1MB 的文件内容。 |
+| `GITHUB_FILE_TOO_LARGE` | 文件超过 5MB 流式下载上限（1–5MB 文本会自动从 base64 回退至流式 `vnd.github.raw+json` 读取）。 |
 
-读文件有两条互不相干的边界：API 最多内联 1MB（超过即 `GITHUB_FILE_TOO_LARGE`），工具层在
+读文件有两条互不相干的边界：Provider 支持流式读取最高 5MB 文本（超过即 `GITHUB_FILE_TOO_LARGE`），工具层支持 `startLine`/`endLine` 按行截取并在
 `fileMaxChars`（默认 200000）处截断并置 `truncated: true`。
 
 ## 技能
@@ -127,7 +127,7 @@ cp -r node_modules/dsh-plugin-github/skills/* ~/.dsh/skills/
 
 ## 安全
 
-- token 只从环境变量（或显式的字面量配置）读取，绝不进入日志或工具输出。
+- token 只从显式字面量配置、热读取的 `tokenFile` 或配置的环境变量（`tokenEnv`）读取，绝不进入日志或工具输出。
 - 每次请求拒绝重定向，token 不可能被转发到其他源。
 - token 只发送给配置的 API 主机（默认 `api.github.com`）。
 - 没有任何写操作：插件不能创建 issue、不能评论、不能推送代码。
@@ -138,7 +138,7 @@ cp -r node_modules/dsh-plugin-github/skills/* ~/.dsh/skills/
 
 ```sh
 npm ci
-npm test          # 33 项，完全离线（HTTP 全部 mock）
+npm test          # 37 项，完全离线（HTTP 全部 mock）
 npm run typecheck # 针对已发布的 DeepSeek Harness 包执行（含 src/ 与 tests/）
 npm run build
 ```
@@ -156,6 +156,7 @@ npm run build
 
 | 插件版本 | DeepSeek Harness | 说明 |
 |---|---|---|
+| 0.3.0 | **0.4.0-alpha.1**（离线验证）；`engines.dsh`: `0.1.0–0.4.x` | `github_get` 新增 `pr`、`pr_files`（跳过锁文件/二进制 patch）、`pr_review_comments`（行内评审评论）、`commits`、`commit`、`compare` 与 `tree`（递归目录树）；支持 `url` 快捷解析、`file` `startLine`/`endLine` 按行截取及 1–5MB `vnd.github.raw+json` 流式回退、进程内有界 `ETag`/`304` 省配额缓存、`tokenFile`/`tokenEnv` 热读取、`github_search` `sort`/`order`，并将 403 `x-ratelimit-remaining: 0` 精确归类为 `GITHUB_RATE_LIMITED`（共 37 项单测）。 |
 | 0.2.7 | **0.4.0-alpha.1**（离线验证）；`engines.dsh`: `0.1.0–0.4.x` | 放宽 `engines.dsh`（`>=0.1.0-0 <0.5.0-0`）与 prerelease `peerDependencies`（覆盖 `0.3.1-0`/`0.4.0-0`、`cordis@4.2.2-alpha.x` 与 `schemastery@3.20.2-alpha.x`）；升级 `devDependencies` 与 `package-lock.json` 至 `@deepseek-ai/*@0.4.0-alpha.1`、`cordis@~4.2.2-alpha.3` 与 `schemastery@~3.20.2-alpha.3`；收紧 `GithubErrorCode` 强类型联合（11 项）并补齐 TLS/401/无 tag release 404 运行时自解释提示、精简运行期 `SKILL.md` 为跨工具与越界回退策略、补充 DSH `0.3.0-rc.3+` 聊天模式白名单说明并加固防漂移/回归单测（共 33 项单测）。 |
 | 0.2.6 | **0.3.0-alpha.1**（离线验证）；`engines.dsh`: `0.1.0–0.3.x` | `github_get` 新增 `releases`（分页列表，精确 UTC 时间戳与 `Link` 头分页）与 `release`（按 `tag` 或最新正式版读取完整发布说明与资产，含 tag 路径穿越阻断）；`plugin-tool-github` 技能补齐发版查询策略与禁止匿名裸连 `api.github.com` 的越界回退规范（共 32 项单测）。 |
 | 0.2.5 | **0.3.0-alpha.1**（离线验证）；`engines.dsh`: `0.1.0–0.3.x` | 新增 `engines.dsh`（`>=0.1.0-0 <0.4.0-0`）与 `engines.node`、修正 prerelease `peerDependencies`、工具出口贯通 `HarnessError` 与 `[CODE]` 前缀、`typecheck` 覆盖 `tests/`、提示词 `order: 2160`、补齐 GHE 目录 origin/编码校验/数字入参/响应体读异常防护，升级 `@types/node` 至 24（共 27 项单测）。 |
@@ -170,7 +171,7 @@ npm run build
 | 0.1.2 | 0.1.0 – 0.1.6 | 路径编码 + ref 感知的 `htmlUrl`。 |
 | 0.1.0–0.1.1 | 0.1.0 线 | `github_search` / `github_get`。 |
 
-typecheck（覆盖 `src/` 与 `tests/`）、build 与全部 33 项离线测试针对 `@deepseek-ai/*@0.4.0-alpha.1` 通过。
+typecheck（覆盖 `src/` 与 `tests/`）、build 与全部 37 项离线测试针对 `@deepseek-ai/*@0.4.0-alpha.1` 通过。
 
 ## 许可证
 

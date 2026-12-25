@@ -6,12 +6,12 @@
  */
 import type { Context } from '@deepseek-ai/cordis';
 import z from '@deepseek-ai/schemastery';
-export { GithubApiProvider, GITHUB_DEFAULT_BASE_URL, GITHUB_DEFAULT_REQUEST_TIMEOUT_MS, GITHUB_DEFAULT_USER_AGENT, GITHUB_PROVIDER_ID, GITHUB_SEARCH_MAX_PER_PAGE, GITHUB_SEARCH_RESULT_CAP, assertSafeRepoSegment, buildApiUrl, mapContentData, mapFileData, mapIssueCommentsData, mapIssueData, mapReleaseData, mapReleasesData, mapRepoData, mapSearchData, normalizeReleaseTag, normalizeRepoPath } from './provider.ts';
-export type { GithubApiProviderOptions } from './provider.ts';
+export { GithubApiProvider, GITHUB_DEFAULT_BASE_URL, GITHUB_DEFAULT_REQUEST_TIMEOUT_MS, GITHUB_DEFAULT_USER_AGENT, GITHUB_ETAG_CACHE_MAX_BYTES, GITHUB_ETAG_CACHE_MAX_ENTRIES, GITHUB_PROVIDER_ID, GITHUB_RAW_FILE_MAX_BYTES, GITHUB_SEARCH_MAX_PER_PAGE, GITHUB_SEARCH_RESULT_CAP, assertSafeRepoSegment, buildApiUrl, mapCommitDetailData, mapCommitsData, mapCompareData, mapContentData, mapDiffFiles, mapFileData, mapIssueCommentsData, mapIssueData, mapPrData, mapPrFilesData, mapPrReviewCommentsData, mapReleaseData, mapReleasesData, mapRepoData, mapSearchData, mapTreeData, normalizeGitRef, normalizeReleaseTag, normalizeRepoPath, parseGithubUrl, patchSkipReason } from './provider.ts';
+export type { GithubApiProviderOptions, ParsedGithubUrl } from './provider.ts';
 export { GITHUB_ERROR_CODES, GithubError } from './types.ts';
-export type { GithubContentResult, GithubDirEntry, GithubDirResult, GithubErrorCode, GithubFileResult, GithubIssueComment, GithubIssueCommentsResult, GithubIssueDetail, GithubProviderLike, GithubReleaseAsset, GithubReleaseDetail, GithubReleasesResult, GithubRepoDetail, GithubSearchItem, GithubSearchKind, GithubSearchRequest, GithubSearchResult, } from './types.ts';
-export { GITHUB_COMMENTS_MAX_CHARS, GITHUB_FILE_MAX_CHARS, GITHUB_RELEASES_DEFAULT_PER_PAGE, GITHUB_RELEASES_MAX_CHARS, GITHUB_RELEASE_MAX_CHARS, GITHUB_SEARCH_DEFAULT_PER_PAGE, applyGithubGetTool, applyGithubSearchTool, formatDirOutput, formatFileOutput, formatIssueCommentsOutput, formatIssueOutput, formatReleaseOutput, formatReleasesOutput, formatRepoOutput, formatSearchOutput, githubFileOutput, parseGetArgs, parseSearchArgs, rethrowGithubToolError, safeSlice, } from './tools.ts';
-export type { GithubFileOutput, GithubGetKind, GithubSearchOutput, GithubSearchOutputItem } from './tools.ts';
+export type { GithubCommitDetail, GithubCommitSummary, GithubCommitsResult, GithubCompareResult, GithubContentResult, GithubDiffFile, GithubDirEntry, GithubDirResult, GithubErrorCode, GithubFileResult, GithubIssueComment, GithubIssueCommentsResult, GithubIssueDetail, GithubPrDetail, GithubPrFilesResult, GithubPrReviewComment, GithubPrReviewCommentsResult, GithubProviderLike, GithubReleaseAsset, GithubReleaseDetail, GithubReleasesResult, GithubRepoDetail, GithubSearchItem, GithubSearchKind, GithubSearchOrder, GithubSearchRequest, GithubSearchResult, GithubTreeEntry, GithubTreeResult, } from './types.ts';
+export { GITHUB_COMMENTS_MAX_CHARS, GITHUB_DIFF_MAX_CHARS, GITHUB_FILE_MAX_CHARS, GITHUB_LIST_DEFAULT_PER_PAGE, GITHUB_RELEASES_DEFAULT_PER_PAGE, GITHUB_RELEASES_MAX_CHARS, GITHUB_RELEASE_MAX_CHARS, GITHUB_SEARCH_DEFAULT_PER_PAGE, applyGithubGetTool, applyGithubSearchTool, formatCommitDetailOutput, formatCommitsOutput, formatCompareOutput, formatDirOutput, formatFileOutput, formatIssueCommentsOutput, formatIssueOutput, formatPrFilesOutput, formatPrOutput, formatPrReviewCommentsOutput, formatReleaseOutput, formatReleasesOutput, formatRepoOutput, formatSearchOutput, formatTreeOutput, githubFileOutput, parseGetArgs, parseSearchArgs, rethrowGithubToolError, safeSlice, } from './tools.ts';
+export type { GithubFileOutput, GithubGetKind, GithubSearchOutput, GithubSearchOutputItem, ParsedGetArgs } from './tools.ts';
 /** Cordis plugin name used by loader diagnostics. */
 export declare const name = "dsh-plugin-github";
 /** Services required before the plugin starts. */
@@ -24,8 +24,13 @@ export declare const DEFAULT_TOKEN_ENV = "GITHUB_TOKEN";
 export interface Config {
     /** API base URL override; defaults to api.github.com. */
     baseUrl?: string;
-    /** Literal Bearer token; prefer tokenEnv so no secret enters config files. */
+    /** Literal Bearer token; prefer tokenFile or tokenEnv so no secret enters config files. */
     token?: string;
+    /**
+     * File holding a read-only GitHub token. Re-read asynchronously on every
+     * request, so rotating the token needs no restart; unreadable files fall through.
+     */
+    tokenFile?: string;
     /** Environment variable naming the token; defaults to GITHUB_TOKEN. */
     tokenEnv?: string;
     /** User-Agent header. */

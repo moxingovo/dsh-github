@@ -1,13 +1,12 @@
 ---
 name: plugin-tool-github
-description: Cross-tool search, release inspection, and rate-limit-safe fallback rules for GitHub research in DeepSeek Harness.
+description: Cross-tool search, PR/commit/tree/release inspection, and rate-limit-safe fallback rules for GitHub research in DeepSeek Harness.
 ---
 
 # GitHub 工具套件跨工具与回退策略（plugin-tool-github）
 
-1. **检索与阅读**：`github_search` 使用带引号精确短语返回 0 条时，拆成 2–3 个宽泛关键词重试；读仓库源码先 `github_get(kind="dir")` 或读 `README.md` 再读具体文件；看讨论先 `kind="issue"`，若 `comments > 0` 再调 `kind="issue_comments"`。
-2. **发版查询**：先用 `github_get(kind="releases")` 览近期版本（含 pre-release），再按 `tagName` 调 `kind="release"` 读完整说明；省略 `tag` 遇 404 说明仓库无正式版，改用 `kind="releases"`。
+1. **检索与读码**：`github_search` 精确短语 0 命中时拆成宽泛关键词（可配 `sort`/`order`）；探仓先用 `github_get(kind="tree", maxDepth=2)` 一次看全仓骨架或 `kind="dir"`，读大文件用 `kind="file"` 配合 `startLine`/`endLine` 按行读取（支持 1–5 MB 文本 raw 回退）；可直接传 `url` 自动解析仓库/PR/Issue/文件/对比链接。
+2. **PR、提交与发版**：看 PR 先 `kind="pr"`，改动用 `kind="pr_files"`（自动跳过锁文件/二进制），行内评审用 `kind="pr_review_comments"`，主楼讨论用 `kind="issue_comments"`；追版本变更用 `kind="commits"`/`"commit"`/`"compare"`；发版先 `kind="releases"` 再按 `tag` 调 `kind="release"`（无 `tag` 遇 404 时改查 `releases`）。
 3. **能力边界与越界回退（严禁匿名直连 `api.github.com`）**：
-   - 本插件只读，不提供 PR diff、`tags`、`commits` 与两版本 `compare`。
-   - **禁止使用未认证 `curl`/脚本直接请求 `https://api.github.com/...`**（匿名配额仅 60 次/小时且按出口 IP 共享，极易撞限流）。
-   - 查询未覆盖资源按优先级回退：① 本机已登录 `gh` CLI 时用 `gh api` / `gh pr diff`；② 否则抓取公开网页（如 `/releases`、`/compare/...`），查 npm 包时间线用 `npm view <pkg> time`，查远端标签用 `git ls-remote --tags`。
+   - 本插件只读，不提供 Actions workflow 日志与 `tags` 列表；重复读已自动启用进程内 `ETag`/304 省配额缓存。
+   - **禁止未认证 `curl`/脚本直连 `https://api.github.com/...`**；未覆盖资源优先用已登录 `gh` CLI，其次公开网页或 `git ls-remote --tags`。

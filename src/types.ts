@@ -7,6 +7,9 @@
 /** The search scopes the provider supports. */
 export type GithubSearchKind = 'repositories' | 'issues' | 'code'
 
+/** Supported search result ordering directions. */
+export type GithubSearchOrder = 'desc' | 'asc'
+
 /** One search request. */
 export interface GithubSearchRequest {
   /** Search query, forwarded verbatim (GitHub search syntax supported). */
@@ -17,6 +20,10 @@ export interface GithubSearchRequest {
   readonly page: number
   /** Results per page (the provider ceiling is 100, the API maximum). */
   readonly perPage: number
+  /** Optional sort field supported by GitHub Search API (e.g. stars, updated, comments, created). */
+  readonly sort?: string
+  /** Optional sort direction: desc (default) or asc. */
+  readonly order?: GithubSearchOrder
 }
 
 /** One search hit, normalized across repositories, issues, and code. */
@@ -39,6 +46,8 @@ export interface GithubSearchItem {
   readonly comments: number
   /** ISO-8601 creation instant. */
   readonly createdAt: string
+  /** Owning repository full name (code search hits). */
+  readonly repository?: string
 }
 
 /** Normalized search outcome. */
@@ -164,6 +173,154 @@ export interface GithubReleasesResult {
   readonly items: readonly GithubReleaseDetail[]
 }
 
+/** One pull request's full metadata. */
+export interface GithubPrDetail {
+  readonly number: number
+  readonly title: string
+  readonly body: string
+  readonly state: string
+  readonly draft: boolean
+  readonly merged: boolean
+  readonly mergeableState: string
+  readonly author: string
+  readonly baseRef: string
+  readonly baseSha: string
+  readonly headRef: string
+  readonly headSha: string
+  readonly additions: number
+  readonly deletions: number
+  readonly changedFiles: number
+  readonly commits: number
+  readonly comments: number
+  readonly reviewComments: number
+  readonly labels: readonly string[]
+  readonly htmlUrl: string
+  readonly createdAt: string
+  readonly updatedAt: string
+  readonly mergedAt: string
+}
+
+/** One changed file entry shared by PR files, single commits, and branch/tag comparisons. */
+export interface GithubDiffFile {
+  readonly filename: string
+  readonly status: string
+  readonly additions: number
+  readonly deletions: number
+  readonly changes: number
+  readonly previousFilename?: string
+  readonly patch?: string
+  readonly patchOmittedReason?: string
+}
+
+/** One page of changed files under a pull request. */
+export interface GithubPrFilesResult {
+  readonly owner: string
+  readonly repo: string
+  readonly number: number
+  readonly page: number
+  readonly perPage: number
+  readonly hasMore: boolean
+  readonly items: readonly GithubDiffFile[]
+}
+
+/** One inline pull request code-review comment. */
+export interface GithubPrReviewComment {
+  readonly id: number
+  readonly author: string
+  readonly body: string
+  readonly path: string
+  readonly line?: number
+  readonly originalLine?: number
+  readonly side?: string
+  readonly commitId: string
+  readonly inReplyToId?: number
+  readonly diffHunk: string
+  readonly htmlUrl: string
+  readonly createdAt: string
+  readonly updatedAt: string
+  readonly reactionsTotal: number
+}
+
+/** One page of inline code-review comments under a pull request. */
+export interface GithubPrReviewCommentsResult {
+  readonly owner: string
+  readonly repo: string
+  readonly number: number
+  readonly page: number
+  readonly perPage: number
+  readonly hasMore: boolean
+  readonly items: readonly GithubPrReviewComment[]
+}
+
+/** Compact summary of one Git commit. */
+export interface GithubCommitSummary {
+  readonly sha: string
+  readonly message: string
+  readonly author: string
+  readonly authorDate: string
+  readonly htmlUrl: string
+}
+
+/** One page of repository commits. */
+export interface GithubCommitsResult {
+  readonly owner: string
+  readonly repo: string
+  readonly ref?: string
+  readonly path?: string
+  readonly page: number
+  readonly perPage: number
+  readonly hasMore: boolean
+  readonly items: readonly GithubCommitSummary[]
+}
+
+/** Full detail of one Git commit including changed files and bounded patches. */
+export interface GithubCommitDetail {
+  readonly sha: string
+  readonly message: string
+  readonly author: string
+  readonly authorDate: string
+  readonly htmlUrl: string
+  readonly parents: readonly string[]
+  readonly additions: number
+  readonly deletions: number
+  readonly total: number
+  readonly files: readonly GithubDiffFile[]
+}
+
+/** Comparison between two Git refs (base...head). */
+export interface GithubCompareResult {
+  readonly owner: string
+  readonly repo: string
+  readonly base: string
+  readonly head: string
+  readonly status: string
+  readonly aheadBy: number
+  readonly behindBy: number
+  readonly totalCommits: number
+  readonly htmlUrl: string
+  readonly commits: readonly GithubCommitSummary[]
+  readonly files: readonly GithubDiffFile[]
+}
+
+/** One entry in a recursive Git tree listing. */
+export interface GithubTreeEntry {
+  readonly path: string
+  readonly type: 'blob' | 'tree' | 'commit'
+  readonly size: number
+  readonly sha: string
+}
+
+/** Recursive repository tree listing (optionally filtered by path prefix and depth). */
+export interface GithubTreeResult {
+  readonly owner: string
+  readonly repo: string
+  readonly ref: string
+  readonly sha: string
+  readonly truncated: boolean
+  readonly htmlUrl: string
+  readonly entries: readonly GithubTreeEntry[]
+}
+
 /** Discriminated contents outcome: either a file or a directory. */
 export type GithubContentResult =
   | ({ readonly entryType: 'file' } & GithubFileResult)
@@ -178,6 +335,13 @@ export interface GithubProviderLike {
   repo(request: { readonly owner: string; readonly repo: string }, signal?: AbortSignal): Promise<GithubRepoDetail>
   issue(request: { readonly owner: string; readonly repo: string; readonly number: number }, signal?: AbortSignal): Promise<GithubIssueDetail>
   issueComments(request: { readonly owner: string; readonly repo: string; readonly number: number; readonly page: number; readonly perPage: number }, signal?: AbortSignal): Promise<GithubIssueCommentsResult>
+  pr(request: { readonly owner: string; readonly repo: string; readonly number: number }, signal?: AbortSignal): Promise<GithubPrDetail>
+  prFiles(request: { readonly owner: string; readonly repo: string; readonly number: number; readonly page: number; readonly perPage: number; readonly path?: string }, signal?: AbortSignal): Promise<GithubPrFilesResult>
+  prReviewComments(request: { readonly owner: string; readonly repo: string; readonly number: number; readonly page: number; readonly perPage: number }, signal?: AbortSignal): Promise<GithubPrReviewCommentsResult>
+  commits(request: { readonly owner: string; readonly repo: string; readonly ref?: string; readonly path?: string; readonly author?: string; readonly since?: string; readonly until?: string; readonly page: number; readonly perPage: number }, signal?: AbortSignal): Promise<GithubCommitsResult>
+  commit(request: { readonly owner: string; readonly repo: string; readonly ref: string }, signal?: AbortSignal): Promise<GithubCommitDetail>
+  compare(request: { readonly owner: string; readonly repo: string; readonly base: string; readonly head: string }, signal?: AbortSignal): Promise<GithubCompareResult>
+  tree(request: { readonly owner: string; readonly repo: string; readonly ref?: string; readonly path?: string; readonly maxDepth?: number }, signal?: AbortSignal): Promise<GithubTreeResult>
   file(request: { readonly owner: string; readonly repo: string; readonly path: string; readonly ref?: string }, signal?: AbortSignal): Promise<GithubContentResult>
   dir(request: { readonly owner: string; readonly repo: string; readonly path: string; readonly ref?: string }, signal?: AbortSignal): Promise<GithubDirResult>
   releases(request: { readonly owner: string; readonly repo: string; readonly page: number; readonly perPage: number }, signal?: AbortSignal): Promise<GithubReleasesResult>

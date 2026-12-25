@@ -1,19 +1,32 @@
 /**
  * The GitHub REST API provider: repository/issue/code search, repository,
- * issue, and release details, issue comments, directory listings, and base64
- * file content decoding. Anonymous by default; an optional token unlocks code
+ * issue, pull request, review comments, commits, compare, recursive tree,
+ * release details, directory listings, base64/raw file content decoding, and
+ * bounded in-memory ETag/304 conditional caching. Anonymous by default; an
+ * optional token (literal, tokenFile, tokenEnv, or tokenResolver) unlocks code
  * search and raises the rate limit. Every request refuses redirects, and the
  * token is only ever sent to the configured API host.
  */
 
+import { createHash } from 'node:crypto'
+import { readFile } from 'node:fs/promises'
 import type {
+  GithubCommitDetail,
+  GithubCommitSummary,
+  GithubCommitsResult,
+  GithubCompareResult,
   GithubContentResult,
+  GithubDiffFile,
   GithubDirEntry,
   GithubDirResult,
   GithubFileResult,
   GithubIssueComment,
   GithubIssueCommentsResult,
   GithubIssueDetail,
+  GithubPrDetail,
+  GithubPrFilesResult,
+  GithubPrReviewComment,
+  GithubPrReviewCommentsResult,
   GithubReleaseAsset,
   GithubReleaseDetail,
   GithubReleasesResult,
@@ -21,8 +34,13 @@ import type {
   GithubSearchItem,
   GithubSearchRequest,
   GithubSearchResult,
+  GithubTreeEntry,
+  GithubTreeResult,
 } from './types.ts'
 import { GithubError } from './types.ts'
+
+export { GITHUB_ERROR_CODES, GithubError } from './types.ts'
+export type { GithubErrorCode } from './types.ts'
 
 /** Provider registry id for the REST API implementation. */
 export const GITHUB_PROVIDER_ID = 'github-api'
@@ -42,7 +60,41 @@ export const GITHUB_SEARCH_MAX_PER_PAGE = 100
 /** GitHub Search API returns at most the first 1000 results for any query. */
 export const GITHUB_SEARCH_RESULT_CAP = 1000
 
+/** Ceiling for streaming raw file downloads when `/contents` omits base64 (>1 MB). */
+export const GITHUB_RAW_FILE_MAX_BYTES = 5 * 1024 * 1024
+
+/** Default bounded ETag cache entry ceiling. */
+export const GITHUB_ETAG_CACHE_MAX_ENTRIES = 100
+
+/** Default bounded ETag cache total estimated byte ceiling (12 MiB). */
+export const GITHUB_ETAG_CACHE_MAX_BYTES = 12 * 1024 * 1024
+
+const GITHUB_ETAG_SINGLE_ENTRY_MAX_BYTES = 2 * 1024 * 1024
+
 const REPO_SEGMENT_PATTERN = /^[A-Za-z0-9_.-]+$/
+
+const LOCKFILE_BASENAMES: ReadonlySet<string> = new Set([
+  'package-lock.json',
+  'pnpm-lock.yaml',
+  'yarn.lock',
+  'cargo.lock',
+  'poetry.lock',
+  'composer.lock',
+  'go.sum',
+  'podfile.lock',
+  'gemfile.lock',
+  'uv.lock',
+  'bun.lock',
+  'bun.lockb',
+])
+
+const BINARY_EXTENSIONS: ReadonlySet<string> = new Set([
+  '.png', '.jpg', '.jpeg', '.gif', '.webp', '.ico', '.bmp', '.tiff', '.psd',
+  '.pdf', '.zip', '.tar', '.gz', '.tgz', '.7z', '.rar', '.bz2', '.xz',
+  '.wasm', '.exe', '.dll', '.so', '.dylib', '.bin', '.o', '.a',
+  '.sqlite', '.db', '.mp4', '.mov', '.webm', '.mp3', '.wav', '.ogg', '.flac',
+  '.woff', '.woff2', '.ttf', '.otf', '.eot',
+])
 
 /** Slice text to at most maxChars UTF-16 code units without splitting a surrogate pair. */
 export function safeSlice(text: string, maxChars: number): string {
@@ -104,16 +156,155 @@ export function normalizeReleaseTag(rawTag: string): string {
   return trimmed
 }
 
+/** Validate a Git ref (branch, tag, or SHA) and reject traversal segments, spaces, or query/fragment delimiters. */
+export function normalizeGitRef(rawRef: string, label = 'ref'): string {
+  const trimmed = rawRef.trim()
+  if (trimmed.length === 0) {
+    throw new GithubError('github ' + label + ' must be a non-empty string', 'GITHUB_BAD_REQUEST')
+  }
+  if (/[\s?#\\]/.test(trimmed) || trimmed.includes('..')) {
+    throw new GithubError('github ' + label + ' must not contain whitespace, "..", "?", "#", or "\\"', 'GITHUB_BAD_REQUEST')
+  }
+  for (const seg of trimmed.split('/')) {
+    if (seg.length === 0 || seg === '.' || seg === '..') {
+      throw new GithubError('github ' + label + ' must not contain empty, ".", or ".." segments', 'GITHUB_BAD_REQUEST')
+    }
+  }
+  return trimmed
+}
+
+/** Parsed fields extracted from a canonical GitHub web URL (e.g. PR, issue, blob, tree, commit, compare, release). */
+export interface ParsedGithubUrl {
+  readonly kind: 'repo' | 'issue' | 'pr' | 'pr_files' | 'commit' | 'commits' | 'compare' | 'file' | 'dir' | 'releases' | 'release'
+  readonly owner: string
+  readonly repo: string
+  readonly number?: number
+  readonly path?: string
+  readonly ref?: string
+  readonly tag?: string
+  readonly base?: string
+  readonly head?: string
+}
+
+/** Parse a GitHub repository/resource web URL into normalized github_get parameters. */
+export function parseGithubUrl(rawUrl: string): ParsedGithubUrl {
+  const trimmed = rawUrl.trim()
+  let parsed: URL
+  try {
+    parsed = new URL(trimmed)
+  } catch (cause: unknown) {
+    throw new GithubError('github url must be a valid http(s) URL', 'GITHUB_BAD_REQUEST', { cause })
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    throw new GithubError('github url must use http or https', 'GITHUB_BAD_REQUEST')
+  }
+  const segments = parsed.pathname.split('/').filter(seg => seg.length > 0).map(seg => {
+    try {
+      return decodeURIComponent(seg)
+    } catch {
+      return seg
+    }
+  })
+  if (segments.length < 2) {
+    throw new GithubError('github url must include owner and repo (e.g. https://github.com/owner/repo)', 'GITHUB_BAD_REQUEST')
+  }
+  const owner = assertSafeRepoSegment(segments[0]!, 'owner')
+  const rawRepo = segments[1]!.endsWith('.git') ? segments[1]!.slice(0, -4) : segments[1]!
+  const repo = assertSafeRepoSegment(rawRepo, 'repo')
+  if (segments.length === 2) {
+    return { kind: 'repo', owner, repo }
+  }
+  const section = segments[2]
+  if (section === 'issues' && segments[3] !== undefined && /^\d+$/.test(segments[3])) {
+    return { kind: 'issue', owner, repo, number: assertPositiveInt(Number(segments[3]), 'number') }
+  }
+  if (section === 'pull' && segments[3] !== undefined && /^\d+$/.test(segments[3])) {
+    const number = assertPositiveInt(Number(segments[3]), 'number')
+    if (segments[4] === 'files') return { kind: 'pr_files', owner, repo, number }
+    return { kind: 'pr', owner, repo, number }
+  }
+  if (section === 'commit' && segments[3] !== undefined) {
+    return { kind: 'commit', owner, repo, ref: normalizeGitRef(segments[3], 'ref') }
+  }
+  if (section === 'commits') {
+    const ref = segments.length > 3 ? normalizeGitRef(segments.slice(3).join('/'), 'ref') : undefined
+    return { kind: 'commits', owner, repo, ...(ref === undefined ? {} : { ref }) }
+  }
+  if (section === 'compare' && segments[3] !== undefined) {
+    const spec = segments.slice(3).join('/')
+    const dotsIdx = spec.includes('...') ? spec.indexOf('...') : spec.indexOf('..')
+    const sepLen = spec.includes('...') ? 3 : 2
+    if (dotsIdx <= 0 || dotsIdx + sepLen >= spec.length) {
+      throw new GithubError('github compare url must follow /compare/<base>...<head>', 'GITHUB_BAD_REQUEST')
+    }
+    const base = normalizeGitRef(spec.slice(0, dotsIdx), 'base')
+    const head = normalizeGitRef(spec.slice(dotsIdx + sepLen), 'head')
+    return { kind: 'compare', owner, repo, base, head }
+  }
+  if (section === 'blob' && segments.length >= 5) {
+    const ref = normalizeGitRef(segments[3]!, 'ref')
+    const path = normalizeRepoPath(segments.slice(4).join('/'))
+    if (path.length === 0) throw new GithubError('github blob url is missing a file path', 'GITHUB_BAD_REQUEST')
+    return { kind: 'file', owner, repo, ref, path }
+  }
+  if (section === 'tree' && segments.length >= 4) {
+    const ref = normalizeGitRef(segments[3]!, 'ref')
+    const path = segments.length > 4 ? normalizeRepoPath(segments.slice(4).join('/')) : ''
+    return { kind: 'dir', owner, repo, ref, path }
+  }
+  if (section === 'releases') {
+    if (segments[3] === 'tag' && segments.length >= 5) {
+      return { kind: 'release', owner, repo, tag: normalizeReleaseTag(segments.slice(4).join('/')) }
+    }
+    if (segments[3] === 'latest') {
+      return { kind: 'release', owner, repo }
+    }
+    return { kind: 'releases', owner, repo }
+  }
+  throw new GithubError('unsupported GitHub URL path: ' + parsed.pathname, 'GITHUB_BAD_REQUEST')
+}
+
+/** Classify diff files whose patch should be omitted to protect context budgets. */
+export function patchSkipReason(filename: string): string | undefined {
+  const lower = filename.toLowerCase()
+  const base = lower.split('/').pop() ?? lower
+  if (LOCKFILE_BASENAMES.has(base)) return 'lockfile'
+  if (base.endsWith('.min.js') || base.endsWith('.min.css') || base.endsWith('.map')) return 'minified'
+  const dot = base.lastIndexOf('.')
+  if (dot !== -1 && BINARY_EXTENSIONS.has(base.slice(dot))) return 'binary'
+  return undefined
+}
+
 /** Options for one provider instance. */
 export interface GithubApiProviderOptions {
   /** API base URL; defaults to GITHUB_DEFAULT_BASE_URL. Supports reverse proxies with path prefixes. */
   baseUrl?: string
-  /** Optional Bearer token; resolved by the plugin from the environment. */
+  /** Optional Bearer token; highest precedence over tokenFile/tokenEnv/tokenResolver. */
   token?: string
+  /**
+   * File holding a read-only GitHub token. Re-read asynchronously on every
+   * request so rotating the token requires no restart; unreadable files fall through.
+   */
+  tokenFile?: string
+  /** Environment variable naming the token, read dynamically on every request when token/tokenFile are absent. */
+  tokenEnv?: string
+  /** Optional async/sync fallback token resolver checked after token/tokenFile/tokenEnv. */
+  tokenResolver?: () => Promise<string | undefined> | string | undefined
   /** User-Agent header; defaults to GITHUB_DEFAULT_USER_AGENT. */
   userAgent?: string
   /** Per-request timeout (ms); defaults to GITHUB_DEFAULT_REQUEST_TIMEOUT_MS. */
   requestTimeoutMs?: number
+  /** Bounded in-memory ETag cache max entries (default 100; set 0 to disable). */
+  etagCacheMaxEntries?: number
+  /** Bounded in-memory ETag cache total estimated bytes (default 12 MiB). */
+  etagCacheMaxBytes?: number
+}
+
+interface EtagCacheEntry {
+  readonly etag: string
+  readonly body: unknown
+  readonly headers: ReadonlyArray<readonly [string, string]>
+  readonly bytes: number
 }
 
 /**
@@ -128,14 +319,24 @@ export function buildApiUrl(baseUrl: string, path: string, params: Readonly<Reco
   return url
 }
 
-/** The REST provider. Stateless beyond its options. */
+function encodePathSegments(value: string): string {
+  return value.split('/').map(segment => encodeURIComponent(segment)).join('/')
+}
+
+/** The REST provider with bounded in-memory ETag/304 conditional caching and dynamic token resolution. */
 export class GithubApiProvider {
   readonly id = GITHUB_PROVIDER_ID
 
   private readonly options: GithubApiProviderOptions
+  private readonly etagCache = new Map<string, EtagCacheEntry>()
+  private readonly etagMaxEntries: number
+  private readonly etagMaxBytes: number
+  private etagCurrentBytes = 0
 
   constructor(options: GithubApiProviderOptions = {}) {
     this.options = options
+    this.etagMaxEntries = Math.max(0, options.etagCacheMaxEntries ?? GITHUB_ETAG_CACHE_MAX_ENTRIES)
+    this.etagMaxBytes = Math.max(0, options.etagCacheMaxBytes ?? GITHUB_ETAG_CACHE_MAX_BYTES)
   }
 
   /** Always usable: anonymous access needs no credentials. */
@@ -149,11 +350,14 @@ export class GithubApiProvider {
     const extraHeaders = request.kind === 'code'
       ? { accept: 'application/vnd.github.text-match+json' }
       : undefined
-    const data = await this.requestJson('/search/' + scope, {
+    const params: Record<string, string | number> = {
       q: request.query,
       page: request.page,
       per_page: request.perPage,
-    }, signal, extraHeaders)
+    }
+    if (request.sort !== undefined && request.sort.trim().length > 0) params.sort = request.sort.trim()
+    if (request.order !== undefined) params.order = request.order
+    const data = await this.requestJson('/search/' + scope, params, signal, extraHeaders, false)
     return mapSearchData(data, request.kind, request.page, request.perPage)
   }
 
@@ -192,7 +396,132 @@ export class GithubApiProvider {
     return mapIssueCommentsData(body, owner, repo, issueNumber, page, perPage, headers)
   }
 
-  /** Fetch one file's decoded text content (returns a directory listing if the path is a directory). */
+  /** Fetch one pull request's full metadata (branches, SHAs, diff stats, merge status). */
+  async pr(request: { readonly owner: string; readonly repo: string; readonly number: number }, signal?: AbortSignal): Promise<GithubPrDetail> {
+    const owner = assertSafeRepoSegment(request.owner, 'owner')
+    const repo = assertSafeRepoSegment(request.repo, 'repo')
+    const prNumber = assertPositiveInt(request.number, 'number')
+    const data = await this.requestJson('/repos/' + encodeURIComponent(owner) + '/' + encodeURIComponent(repo) + '/pulls/' + String(prNumber), {}, signal)
+    return mapPrData(data)
+  }
+
+  /** Fetch one page of changed files & bounded patches for a pull request (optionally filtered by path prefix). */
+  async prFiles(
+    request: { readonly owner: string; readonly repo: string; readonly number: number; readonly page: number; readonly perPage: number; readonly path?: string },
+    signal?: AbortSignal,
+  ): Promise<GithubPrFilesResult> {
+    const owner = assertSafeRepoSegment(request.owner, 'owner')
+    const repo = assertSafeRepoSegment(request.repo, 'repo')
+    const prNumber = assertPositiveInt(request.number, 'number')
+    const page = assertPositiveInt(request.page, 'page')
+    const perPage = assertPositiveInt(request.perPage, 'perPage', GITHUB_SEARCH_MAX_PER_PAGE)
+    const pathPrefix = request.path === undefined || request.path.trim().length === 0 ? undefined : normalizeRepoPath(request.path)
+    const { body, headers } = await this.requestJsonWithHeaders(
+      '/repos/' + encodeURIComponent(owner) + '/' + encodeURIComponent(repo) + '/pulls/' + String(prNumber) + '/files',
+      { page, per_page: perPage },
+      signal,
+    )
+    return mapPrFilesData(body, owner, repo, prNumber, page, perPage, headers, pathPrefix)
+  }
+
+  /** Fetch one page of inline code-review comments for a pull request. */
+  async prReviewComments(
+    request: { readonly owner: string; readonly repo: string; readonly number: number; readonly page: number; readonly perPage: number },
+    signal?: AbortSignal,
+  ): Promise<GithubPrReviewCommentsResult> {
+    const owner = assertSafeRepoSegment(request.owner, 'owner')
+    const repo = assertSafeRepoSegment(request.repo, 'repo')
+    const prNumber = assertPositiveInt(request.number, 'number')
+    const page = assertPositiveInt(request.page, 'page')
+    const perPage = assertPositiveInt(request.perPage, 'perPage', GITHUB_SEARCH_MAX_PER_PAGE)
+    const { body, headers } = await this.requestJsonWithHeaders(
+      '/repos/' + encodeURIComponent(owner) + '/' + encodeURIComponent(repo) + '/pulls/' + String(prNumber) + '/comments',
+      { page, per_page: perPage },
+      signal,
+    )
+    return mapPrReviewCommentsData(body, owner, repo, prNumber, page, perPage, headers)
+  }
+
+  /** Fetch one page of repository commits (optionally filtered by ref/sha, path, author, since, until). */
+  async commits(
+    request: { readonly owner: string; readonly repo: string; readonly ref?: string; readonly path?: string; readonly author?: string; readonly since?: string; readonly until?: string; readonly page: number; readonly perPage: number },
+    signal?: AbortSignal,
+  ): Promise<GithubCommitsResult> {
+    const owner = assertSafeRepoSegment(request.owner, 'owner')
+    const repo = assertSafeRepoSegment(request.repo, 'repo')
+    const page = assertPositiveInt(request.page, 'page')
+    const perPage = assertPositiveInt(request.perPage, 'perPage', GITHUB_SEARCH_MAX_PER_PAGE)
+    const params: Record<string, string | number> = { page, per_page: perPage }
+    const ref = request.ref !== undefined && request.ref.trim().length > 0 ? normalizeGitRef(request.ref, 'ref') : undefined
+    const path = request.path !== undefined && request.path.trim().length > 0 ? normalizeRepoPath(request.path) : undefined
+    if (ref !== undefined) params.sha = ref
+    if (path !== undefined && path.length > 0) params.path = path
+    if (request.author !== undefined && request.author.trim().length > 0) params.author = request.author.trim()
+    if (request.since !== undefined && request.since.trim().length > 0) params.since = request.since.trim()
+    if (request.until !== undefined && request.until.trim().length > 0) params.until = request.until.trim()
+    const { body, headers } = await this.requestJsonWithHeaders(
+      '/repos/' + encodeURIComponent(owner) + '/' + encodeURIComponent(repo) + '/commits',
+      params,
+      signal,
+    )
+    return mapCommitsData(body, owner, repo, page, perPage, headers, ref, path)
+  }
+
+  /** Fetch one commit's full metadata, diff stats, and bounded file patches. */
+  async commit(request: { readonly owner: string; readonly repo: string; readonly ref: string }, signal?: AbortSignal): Promise<GithubCommitDetail> {
+    const owner = assertSafeRepoSegment(request.owner, 'owner')
+    const repo = assertSafeRepoSegment(request.repo, 'repo')
+    const ref = normalizeGitRef(request.ref, 'ref')
+    const data = await this.requestJson(
+      '/repos/' + encodeURIComponent(owner) + '/' + encodeURIComponent(repo) + '/commits/' + encodePathSegments(ref),
+      {},
+      signal,
+    )
+    return mapCommitDetailData(data)
+  }
+
+  /** Compare two Git refs (`base...head`) returning commits and changed files. */
+  async compare(
+    request: { readonly owner: string; readonly repo: string; readonly base: string; readonly head: string },
+    signal?: AbortSignal,
+  ): Promise<GithubCompareResult> {
+    const owner = assertSafeRepoSegment(request.owner, 'owner')
+    const repo = assertSafeRepoSegment(request.repo, 'repo')
+    const base = normalizeGitRef(request.base, 'base')
+    const head = normalizeGitRef(request.head, 'head')
+    const data = await this.requestJson(
+      '/repos/' + encodeURIComponent(owner) + '/' + encodeURIComponent(repo) + '/compare/' + encodePathSegments(base) + '...' + encodePathSegments(head),
+      {},
+      signal,
+    )
+    return mapCompareData(data, owner, repo, base, head)
+  }
+
+  /** Fetch a recursive repository tree (`/git/trees/{ref}?recursive=1`) with optional path prefix and maxDepth filter. */
+  async tree(
+    request: { readonly owner: string; readonly repo: string; readonly ref?: string; readonly path?: string; readonly maxDepth?: number },
+    signal?: AbortSignal,
+  ): Promise<GithubTreeResult> {
+    const owner = assertSafeRepoSegment(request.owner, 'owner')
+    const repo = assertSafeRepoSegment(request.repo, 'repo')
+    const ref = request.ref !== undefined && request.ref.trim().length > 0 ? normalizeGitRef(request.ref, 'ref') : 'HEAD'
+    const pathPrefix = request.path !== undefined && request.path.trim().length > 0 ? normalizeRepoPath(request.path) : undefined
+    if (request.maxDepth !== undefined) {
+      assertPositiveInt(request.maxDepth, 'maxDepth', 20)
+    }
+    const data = await this.requestJson(
+      '/repos/' + encodeURIComponent(owner) + '/' + encodeURIComponent(repo) + '/git/trees/' + encodePathSegments(ref),
+      { recursive: 1 },
+      signal,
+    )
+    return mapTreeData(data, owner, repo, ref, pathPrefix, request.maxDepth)
+  }
+
+  /**
+   * Fetch one file's decoded text content (returns a directory listing if the path is a directory).
+   * For files between 1 MB and 5 MB where `/contents` omits base64 inline data,
+   * falls back once to streaming `application/vnd.github.raw+json` with a hard 5 MB guard.
+   */
   async file(
     request: { readonly owner: string; readonly repo: string; readonly path: string; readonly ref?: string },
     signal?: AbortSignal,
@@ -204,11 +533,32 @@ export class GithubApiProvider {
     if (request.ref !== undefined && request.ref.length > 0) params.ref = request.ref
     // Path segments are encoded so spaces, CJK, and even #/? inside file
     // names survive URL construction (a raw '#' would become a fragment).
-    const encodedPath = cleanedPath.length === 0
-      ? ''
-      : cleanedPath.split('/').map(segment => encodeURIComponent(segment)).join('/')
+    const encodedPath = cleanedPath.length === 0 ? '' : encodePathSegments(cleanedPath)
     const endpoint = '/repos/' + encodeURIComponent(owner) + '/' + encodeURIComponent(repo) + '/contents' + (encodedPath.length > 0 ? '/' + encodedPath : '')
     const data = await this.requestJson(endpoint, params, signal)
+    if (!Array.isArray(data)) {
+      const record = asRecord(data)
+      const entryKind = nonEmptyString(record.type)
+      const size = finiteNumber(record.size, 0)
+      const encoding = nonEmptyString(record.encoding)
+      const rawContent = record.content
+      const needsRawFallback = entryKind !== 'symlink' && entryKind !== 'submodule' && size > 0 && size <= GITHUB_RAW_FILE_MAX_BYTES && (
+        (encoding !== undefined && encoding !== 'base64') ||
+        typeof rawContent !== 'string' ||
+        rawContent.trim().length === 0
+      )
+      if (needsRawFallback) {
+        const bytes = await this.requestRawBytes(endpoint, params, GITHUB_RAW_FILE_MAX_BYTES, signal)
+        const path = nonEmptyString(record.path) ?? cleanedPath
+        const refSegment = request.ref !== undefined && request.ref.length > 0 ? encodeURIComponent(request.ref) : 'HEAD'
+        const fallbackHtmlUrl = 'https://github.com/' + encodeURIComponent(owner) + '/' + encodeURIComponent(repo) + '/blob/' + refSegment + '/' + encodePathSegments(path)
+        const htmlUrl = nonEmptyString(record.html_url) ?? fallbackHtmlUrl
+        if (hasBinaryNulByte(bytes)) {
+          return { entryType: 'file', path, htmlUrl, size: bytes.byteLength || size, content: '', isBinary: true }
+        }
+        return { entryType: 'file', path, htmlUrl, size: bytes.byteLength || size, content: Buffer.from(bytes).toString('utf8') }
+      }
+    }
     return mapContentData(data, owner, repo, cleanedPath, request.ref)
   }
 
@@ -275,16 +625,87 @@ export class GithubApiProvider {
   }
 
   /**
-   * One GET against the API host. Refuses any redirect and maps HTTP
-   * status classes into structured errors carrying the API's message.
+   * Resolve the optional Bearer token dynamically: literal `token` >
+   * `tokenFile` (re-read asynchronously on every request) > `process.env[tokenEnv]`
+   * > optional `tokenResolver`.
+   */
+  private async resolveToken(): Promise<string | undefined> {
+    const literal = this.options.token?.trim()
+    if (literal !== undefined && literal.length > 0) return literal
+    const file = this.options.tokenFile?.trim()
+    if (file !== undefined && file.length > 0) {
+      try {
+        const text = (await readFile(file, 'utf8')).trim()
+        if (text.length > 0) return text
+      } catch {
+        // Missing or unreadable tokenFile falls through gracefully.
+      }
+    }
+    const envName = this.options.tokenEnv?.trim()
+    if (envName !== undefined && envName.length > 0) {
+      const value = process.env[envName]?.trim()
+      if (value !== undefined && value.length > 0) return value
+    }
+    if (this.options.tokenResolver !== undefined) {
+      try {
+        const resolved = (await this.options.tokenResolver())?.trim()
+        if (resolved !== undefined && resolved.length > 0) return resolved
+      } catch {
+        // Resolver errors fall through to anonymous access.
+      }
+    }
+    return undefined
+  }
+
+  private authFingerprint(token: string | undefined): string {
+    if (token === undefined || token.length === 0) return 'anon'
+    return createHash('sha256').update(token).digest('hex').slice(0, 16)
+  }
+
+  private etagGet(key: string): EtagCacheEntry | undefined {
+    if (this.etagMaxEntries <= 0 || this.etagMaxBytes <= 0) return undefined
+    const entry = this.etagCache.get(key)
+    if (entry === undefined) return undefined
+    this.etagCache.delete(key)
+    this.etagCache.set(key, entry)
+    return entry
+  }
+
+  private etagSet(key: string, entry: EtagCacheEntry): void {
+    if (this.etagMaxEntries <= 0 || this.etagMaxBytes <= 0) return
+    if (entry.bytes > GITHUB_ETAG_SINGLE_ENTRY_MAX_BYTES || entry.bytes > this.etagMaxBytes) return
+    const existing = this.etagCache.get(key)
+    if (existing !== undefined) {
+      this.etagCurrentBytes -= existing.bytes
+      this.etagCache.delete(key)
+    }
+    while (
+      this.etagCache.size > 0 &&
+      (this.etagCache.size >= this.etagMaxEntries || this.etagCurrentBytes + entry.bytes > this.etagMaxBytes)
+    ) {
+      const oldestKey = this.etagCache.keys().next().value
+      if (oldestKey === undefined) break
+      const oldest = this.etagCache.get(oldestKey)
+      this.etagCache.delete(oldestKey)
+      if (oldest !== undefined) this.etagCurrentBytes -= oldest.bytes
+    }
+    this.etagCache.set(key, entry)
+    this.etagCurrentBytes += entry.bytes
+  }
+
+  /**
+   * One GET against the API host. Refuses redirects, supports conditional
+   * ETag/304 reuse on `/repos/*` endpoints, and maps HTTP status classes into
+   * structured errors carrying the API's message.
    */
   private async requestJson(
     path: string,
     params: Readonly<Record<string, string | number>>,
     signal?: AbortSignal,
     extraHeaders?: Readonly<Record<string, string>>,
+    useEtagCache = true,
   ): Promise<unknown> {
-    const { body } = await this.requestJsonWithHeaders(path, params, signal, extraHeaders)
+    const { body } = await this.requestJsonWithHeaders(path, params, signal, extraHeaders, useEtagCache)
     return body
   }
 
@@ -293,14 +714,114 @@ export class GithubApiProvider {
     params: Readonly<Record<string, string | number>>,
     signal?: AbortSignal,
     extraHeaders?: Readonly<Record<string, string>>,
+    useEtagCache = true,
   ): Promise<{ body: unknown; headers: Headers }> {
     const url = buildApiUrl(this.options.baseUrl ?? GITHUB_DEFAULT_BASE_URL, path, params)
-    const token = this.options.token
+    const token = await this.resolveToken()
+    const ua = this.options.userAgent?.trim()
     const headers: Record<string, string> = {
       accept: 'application/vnd.github+json',
       'x-github-api-version': '2022-11-28',
-      'user-agent': this.options.userAgent ?? GITHUB_DEFAULT_USER_AGENT,
+      'user-agent': ua !== undefined && ua.length > 0 ? ua : GITHUB_DEFAULT_USER_AGENT,
       ...extraHeaders,
+    }
+    if (token !== undefined && token.length > 0) headers.authorization = 'Bearer ' + token
+    const cacheable = useEtagCache && this.etagMaxEntries > 0 && this.etagMaxBytes > 0
+    const cacheKey = cacheable ? this.authFingerprint(token) + '|' + (headers.accept ?? '') + '|' + url.toString() : ''
+    const cached = cacheable ? this.etagGet(cacheKey) : undefined
+    if (cached !== undefined) {
+      headers['if-none-match'] = cached.etag
+    }
+    const timeoutMs = this.options.requestTimeoutMs ?? GITHUB_DEFAULT_REQUEST_TIMEOUT_MS
+    let response: Response | undefined
+    let lastError: unknown
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const signals: AbortSignal[] = []
+      if (signal !== undefined) signals.push(signal)
+      signals.push(AbortSignal.timeout(timeoutMs))
+      try {
+        response = await fetch(url, { signal: AbortSignal.any(signals), redirect: 'manual', headers })
+        break
+      } catch (cause: unknown) {
+        if (signal?.aborted === true) throw cause
+        lastError = cause
+        const code = causeCode(cause)
+        if (attempt === 0 && code !== undefined && RETRYABLE_NETWORK_CODES.has(code)) {
+          await sleep(300, signal)
+          continue
+        }
+        throw requestFailure(cause, url)
+      }
+    }
+    if (response === undefined) throw requestFailure(lastError, url)
+    if (response.status === 304 && cached !== undefined) {
+      void response.body?.cancel().catch(() => undefined)
+      const replayHeaders = new Headers(cached.headers as [string, string][])
+      return { body: cached.body, headers: replayHeaders }
+    }
+    if (response.status >= 300 && response.status < 400) {
+      void response.body?.cancel().catch(() => undefined)
+      throw new GithubError('github refused a redirect (HTTP ' + response.status + ') from ' + url.host, 'GITHUB_REDIRECT_REFUSED', { statusCode: response.status })
+    }
+    let rawText: string
+    try {
+      rawText = await response.text()
+    } catch (cause: unknown) {
+      if (signal?.aborted === true) throw cause
+      throw requestFailure(cause, url)
+    }
+    if (response.status < 200 || response.status >= 300) {
+      let errorBody: unknown = {}
+      try {
+        errorBody = rawText.length > 0 ? JSON.parse(rawText) : {}
+      } catch {
+        const snippet = safeSlice(rawText.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim(), 160)
+        if (snippet.length > 0) errorBody = { message: snippet }
+      }
+      throw httpError(response.status, errorBody, response.headers)
+    }
+    let body: unknown
+    try {
+      body = JSON.parse(rawText)
+    } catch (cause: unknown) {
+      throw new GithubError('github response was not JSON (HTTP ' + response.status + ')', 'GITHUB_BAD_RESPONSE', { cause, statusCode: response.status })
+    }
+    if (cacheable) {
+      const etag = response.headers.get('etag')?.trim()
+      if (etag !== undefined && etag.length > 0) {
+        const preservedHeaders: [string, string][] = []
+        for (const hName of ['link', 'x-github-request-id', 'x-ratelimit-limit', 'x-ratelimit-remaining', 'x-ratelimit-reset']) {
+          const val = response.headers.get(hName)
+          if (val !== null) preservedHeaders.push([hName, val])
+        }
+        this.etagSet(cacheKey, {
+          etag,
+          body,
+          headers: preservedHeaders,
+          bytes: Buffer.byteLength(rawText, 'utf8'),
+        })
+      }
+    }
+    return { body, headers: response.headers }
+  }
+
+  /**
+   * Stream raw file bytes via `application/vnd.github.raw+json` while strictly
+   * refusing redirects and enforcing a live byte ceiling (`maxBytes`).
+   */
+  private async requestRawBytes(
+    path: string,
+    params: Readonly<Record<string, string | number>>,
+    maxBytes: number,
+    signal?: AbortSignal,
+  ): Promise<Uint8Array> {
+    const url = buildApiUrl(this.options.baseUrl ?? GITHUB_DEFAULT_BASE_URL, path, params)
+    const token = await this.resolveToken()
+    const ua = this.options.userAgent?.trim()
+    const headers: Record<string, string> = {
+      accept: 'application/vnd.github.raw+json',
+      'x-github-api-version': '2022-11-28',
+      'user-agent': ua !== undefined && ua.length > 0 ? ua : GITHUB_DEFAULT_USER_AGENT,
     }
     if (token !== undefined && token.length > 0) headers.authorization = 'Bearer ' + token
     const timeoutMs = this.options.requestTimeoutMs ?? GITHUB_DEFAULT_REQUEST_TIMEOUT_MS
@@ -329,14 +850,14 @@ export class GithubApiProvider {
       void response.body?.cancel().catch(() => undefined)
       throw new GithubError('github refused a redirect (HTTP ' + response.status + ') from ' + url.host, 'GITHUB_REDIRECT_REFUSED', { statusCode: response.status })
     }
-    let rawText: string
-    try {
-      rawText = await response.text()
-    } catch (cause: unknown) {
-      if (signal?.aborted === true) throw cause
-      throw requestFailure(cause, url)
-    }
     if (response.status < 200 || response.status >= 300) {
+      let rawText = ''
+      try {
+        rawText = await response.text()
+      } catch (cause: unknown) {
+        if (signal?.aborted === true) throw cause
+        throw requestFailure(cause, url)
+      }
       let errorBody: unknown = {}
       try {
         errorBody = rawText.length > 0 ? JSON.parse(rawText) : {}
@@ -346,13 +867,52 @@ export class GithubApiProvider {
       }
       throw httpError(response.status, errorBody, response.headers)
     }
-    let body: unknown
-    try {
-      body = JSON.parse(rawText)
-    } catch (cause: unknown) {
-      throw new GithubError('github response was not JSON (HTTP ' + response.status + ')', 'GITHUB_BAD_RESPONSE', { cause, statusCode: response.status })
+    const rawLen = response.headers.get('content-length')
+    if (rawLen !== null && rawLen.trim().length > 0) {
+      const declaredLen = Number(rawLen)
+      if (Number.isFinite(declaredLen) && declaredLen > maxBytes) {
+        void response.body?.cancel().catch(() => undefined)
+        throw new GithubError('github file exceeds raw download ceiling (' + String(Math.round(maxBytes / 1024 / 1024)) + ' MB)', 'GITHUB_FILE_TOO_LARGE')
+      }
     }
-    return { body, headers: response.headers }
+    if (response.body === null) {
+      return new Uint8Array(0)
+    }
+    const reader = response.body.getReader()
+    const chunks: Uint8Array[] = []
+    let received = 0
+    let finished = false
+    try {
+      while (true) {
+        let chunk: ReadableStreamReadResult<Uint8Array>
+        try {
+          chunk = await reader.read()
+        } catch (cause: unknown) {
+          if (signal?.aborted === true) throw cause
+          throw requestFailure(cause, url)
+        }
+        if (chunk.done) {
+          finished = true
+          break
+        }
+        const value = chunk.value
+        if (value === undefined) continue
+        received += value.byteLength
+        if (received > maxBytes) {
+          throw new GithubError('github file exceeded raw download ceiling (' + String(Math.round(maxBytes / 1024 / 1024)) + ' MB)', 'GITHUB_FILE_TOO_LARGE')
+        }
+        chunks.push(value)
+      }
+    } finally {
+      if (!finished) await reader.cancel().catch(() => undefined)
+    }
+    const merged = new Uint8Array(received)
+    let offset = 0
+    for (const part of chunks) {
+      merged.set(part, offset)
+      offset += part.byteLength
+    }
+    return merged
   }
 }
 
@@ -406,6 +966,7 @@ export function mapSearchData(data: unknown, kind: GithubSearchRequest['kind'], 
         stars: 0,
         comments: 0,
         createdAt: '',
+        ...(repoFullName.length > 0 ? { repository: repoFullName } : {}),
       })
       continue
     }
@@ -483,6 +1044,277 @@ function resolvePaginationHasMore(itemCount: number, perPage: number, headers?: 
     }
   }
   return itemCount >= perPage
+}
+
+/** Map a pull request endpoint payload into the normalized detail. */
+export function mapPrData(data: unknown): GithubPrDetail {
+  const record = asRecord(data)
+  const user = asRecord(record.user)
+  const base = asRecord(record.base)
+  const head = asRecord(record.head)
+  return {
+    number: finiteNumber(record.number, 0),
+    title: nonEmptyString(record.title) ?? '',
+    body: nonEmptyString(record.body) ?? '',
+    state: nonEmptyString(record.state) ?? '',
+    draft: record.draft === true,
+    merged: record.merged === true || nonEmptyString(record.merged_at) !== undefined,
+    mergeableState: nonEmptyString(record.mergeable_state) ?? '',
+    author: nonEmptyString(user.login) ?? '',
+    baseRef: nonEmptyString(base.ref) ?? '',
+    baseSha: nonEmptyString(base.sha) ?? '',
+    headRef: nonEmptyString(head.ref) ?? '',
+    headSha: nonEmptyString(head.sha) ?? '',
+    additions: finiteNumber(record.additions, 0),
+    deletions: finiteNumber(record.deletions, 0),
+    changedFiles: finiteNumber(record.changed_files, 0),
+    commits: finiteNumber(record.commits, 0),
+    comments: finiteNumber(record.comments, 0),
+    reviewComments: finiteNumber(record.review_comments, 0),
+    labels: stringArray(asRecordArray(record.labels).map(label => label.name)),
+    htmlUrl: nonEmptyString(record.html_url) ?? '',
+    createdAt: nonEmptyString(record.created_at) ?? '',
+    updatedAt: nonEmptyString(record.updated_at) ?? '',
+    mergedAt: nonEmptyString(record.merged_at) ?? '',
+  }
+}
+
+/** Map an array of GitHub file diff entries while skipping lockfile/minified/binary patches. */
+export function mapDiffFiles(data: unknown, pathPrefix?: string): GithubDiffFile[] {
+  const normalizedPrefix = pathPrefix !== undefined && pathPrefix.length > 0 ? pathPrefix.replace(/^\/+|\/+$/g, '') : undefined
+  const items: GithubDiffFile[] = []
+  for (const row of asRecordArray(data)) {
+    const filename = nonEmptyString(row.filename)
+    if (filename === undefined) continue
+    if (normalizedPrefix !== undefined && filename !== normalizedPrefix && !filename.startsWith(normalizedPrefix + '/')) {
+      continue
+    }
+    const previousFilename = nonEmptyString(row.previous_filename)
+    const rawPatch = nonEmptyString(row.patch)
+    const skipReason = patchSkipReason(filename)
+    let patch: string | undefined
+    let patchOmittedReason: string | undefined
+    if (skipReason !== undefined) {
+      patchOmittedReason = skipReason
+    } else if (rawPatch !== undefined) {
+      patch = rawPatch
+    } else if (finiteNumber(row.changes, 0) > 0) {
+      patchOmittedReason = 'omitted_by_github'
+    }
+    items.push({
+      filename,
+      status: nonEmptyString(row.status) ?? 'modified',
+      additions: finiteNumber(row.additions, 0),
+      deletions: finiteNumber(row.deletions, 0),
+      changes: finiteNumber(row.changes, 0),
+      ...(previousFilename === undefined ? {} : { previousFilename }),
+      ...(patch === undefined ? {} : { patch }),
+      ...(patchOmittedReason === undefined ? {} : { patchOmittedReason }),
+    })
+  }
+  return items
+}
+
+/** Map a PR files endpoint payload into one normalized page. */
+export function mapPrFilesData(
+  data: unknown,
+  owner: string,
+  repo: string,
+  number: number,
+  page: number,
+  perPage: number,
+  headers?: Headers,
+  pathPrefix?: string,
+): GithubPrFilesResult {
+  const rawCount = asRecordArray(data).length
+  const items = mapDiffFiles(data, pathPrefix)
+  const hasMore = resolvePaginationHasMore(rawCount, perPage, headers)
+  return { owner, repo, number, page, perPage, hasMore, items }
+}
+
+/** Map a PR inline review comments payload into one normalized page. */
+export function mapPrReviewCommentsData(
+  data: unknown,
+  owner: string,
+  repo: string,
+  number: number,
+  page: number,
+  perPage: number,
+  headers?: Headers,
+): GithubPrReviewCommentsResult {
+  const items: GithubPrReviewComment[] = []
+  for (const row of asRecordArray(data)) {
+    const user = asRecord(row.user)
+    const reactions = asRecord(row.reactions)
+    const line = numeric(row.line)
+    const originalLine = numeric(row.original_line)
+    const side = nonEmptyString(row.side)
+    const inReplyToId = numeric(row.in_reply_to_id)
+    items.push({
+      id: finiteNumber(row.id, 0),
+      author: nonEmptyString(user.login) ?? '',
+      body: nonEmptyString(row.body) ?? '',
+      path: nonEmptyString(row.path) ?? '',
+      ...(line === undefined ? {} : { line }),
+      ...(originalLine === undefined ? {} : { originalLine }),
+      ...(side === undefined ? {} : { side }),
+      commitId: nonEmptyString(row.commit_id) ?? '',
+      ...(inReplyToId === undefined ? {} : { inReplyToId }),
+      diffHunk: nonEmptyString(row.diff_hunk) ?? '',
+      htmlUrl: nonEmptyString(row.html_url) ?? '',
+      createdAt: nonEmptyString(row.created_at) ?? '',
+      updatedAt: nonEmptyString(row.updated_at) ?? '',
+      reactionsTotal: finiteNumber(reactions.total_count, 0),
+    })
+  }
+  const hasMore = resolvePaginationHasMore(items.length, perPage, headers)
+  return { owner, repo, number, page, perPage, hasMore, items }
+}
+
+function mapCommitSummaryRow(row: Record<string, unknown>): GithubCommitSummary | undefined {
+  const sha = nonEmptyString(row.sha)
+  if (sha === undefined) return undefined
+  const commit = asRecord(row.commit)
+  const commitAuthor = asRecord(commit.author)
+  const authorObj = asRecord(row.author)
+  return {
+    sha,
+    message: nonEmptyString(commit.message) ?? '',
+    author: nonEmptyString(authorObj.login) ?? nonEmptyString(commitAuthor.name) ?? '',
+    authorDate: nonEmptyString(commitAuthor.date) ?? '',
+    htmlUrl: nonEmptyString(row.html_url) ?? '',
+  }
+}
+
+/** Map a repository commits list payload into one normalized page. */
+export function mapCommitsData(
+  data: unknown,
+  owner: string,
+  repo: string,
+  page: number,
+  perPage: number,
+  headers?: Headers,
+  ref?: string,
+  path?: string,
+): GithubCommitsResult {
+  const items: GithubCommitSummary[] = []
+  for (const row of asRecordArray(data)) {
+    const summary = mapCommitSummaryRow(row)
+    if (summary !== undefined) items.push(summary)
+  }
+  const hasMore = resolvePaginationHasMore(items.length, perPage, headers)
+  return {
+    owner,
+    repo,
+    ...(ref === undefined ? {} : { ref }),
+    ...(path === undefined ? {} : { path }),
+    page,
+    perPage,
+    hasMore,
+    items,
+  }
+}
+
+/** Map a single commit endpoint payload into normalized detail + changed files. */
+export function mapCommitDetailData(data: unknown): GithubCommitDetail {
+  const record = asRecord(data)
+  const summary = mapCommitSummaryRow(record)
+  const stats = asRecord(record.stats)
+  const parents = asRecordArray(record.parents)
+    .map(p => nonEmptyString(p.sha))
+    .filter((s): s is string => s !== undefined)
+  return {
+    sha: summary?.sha ?? nonEmptyString(record.sha) ?? '',
+    message: summary?.message ?? '',
+    author: summary?.author ?? '',
+    authorDate: summary?.authorDate ?? '',
+    htmlUrl: summary?.htmlUrl ?? nonEmptyString(record.html_url) ?? '',
+    parents,
+    additions: finiteNumber(stats.additions, 0),
+    deletions: finiteNumber(stats.deletions, 0),
+    total: finiteNumber(stats.total, 0),
+    files: mapDiffFiles(record.files),
+  }
+}
+
+/** Map a compare endpoint payload (`base...head`) into normalized summary + commits + files. */
+export function mapCompareData(
+  data: unknown,
+  owner: string,
+  repo: string,
+  base: string,
+  head: string,
+): GithubCompareResult {
+  const record = asRecord(data)
+  const commits: GithubCommitSummary[] = []
+  for (const row of asRecordArray(record.commits)) {
+    const summary = mapCommitSummaryRow(row)
+    if (summary !== undefined) commits.push(summary)
+  }
+  const fallbackUrl = 'https://github.com/' + encodeURIComponent(owner) + '/' + encodeURIComponent(repo) + '/compare/' + encodePathSegments(base) + '...' + encodePathSegments(head)
+  return {
+    owner,
+    repo,
+    base,
+    head,
+    status: nonEmptyString(record.status) ?? '',
+    aheadBy: finiteNumber(record.ahead_by, 0),
+    behindBy: finiteNumber(record.behind_by, 0),
+    totalCommits: finiteNumber(record.total_commits, commits.length),
+    htmlUrl: nonEmptyString(record.html_url) ?? fallbackUrl,
+    commits,
+    files: mapDiffFiles(record.files),
+  }
+}
+
+/** Map a recursive Git tree payload with optional path prefix and relative maxDepth filter. */
+export function mapTreeData(
+  data: unknown,
+  owner: string,
+  repo: string,
+  ref: string,
+  pathPrefix?: string,
+  maxDepth?: number,
+): GithubTreeResult {
+  const record = asRecord(data)
+  const normalizedPrefix = pathPrefix !== undefined && pathPrefix.length > 0 ? pathPrefix.replace(/^\/+|\/+$/g, '') : undefined
+  const entries: GithubTreeEntry[] = []
+  for (const row of asRecordArray(record.tree)) {
+    const entryPath = nonEmptyString(row.path)
+    if (entryPath === undefined) continue
+    let relPath = entryPath
+    if (normalizedPrefix !== undefined) {
+      if (entryPath === normalizedPrefix) continue
+      if (!entryPath.startsWith(normalizedPrefix + '/')) continue
+      relPath = entryPath.slice(normalizedPrefix.length + 1)
+    }
+    if (maxDepth !== undefined) {
+      const depth = relPath.split('/').length
+      if (depth > maxDepth) continue
+    }
+    const rawType = nonEmptyString(row.type)
+    const type: GithubTreeEntry['type'] = rawType === 'tree' || rawType === 'commit' ? rawType : 'blob'
+    entries.push({
+      path: entryPath,
+      type,
+      size: finiteNumber(row.size, 0),
+      sha: nonEmptyString(row.sha) ?? '',
+    })
+  }
+  const repoPrefix = encodeURIComponent(owner) + '/' + encodeURIComponent(repo)
+  const refSeg = encodePathSegments(ref)
+  const htmlUrl = normalizedPrefix !== undefined
+    ? 'https://github.com/' + repoPrefix + '/tree/' + refSeg + '/' + encodePathSegments(normalizedPrefix)
+    : 'https://github.com/' + repoPrefix + '/tree/' + refSeg
+  return {
+    owner,
+    repo,
+    ref,
+    sha: nonEmptyString(record.sha) ?? '',
+    truncated: record.truncated === true,
+    htmlUrl,
+    entries,
+  }
 }
 
 /** Map an issue comments endpoint payload into one normalized page. */
@@ -622,6 +1454,14 @@ export function mapContentData(
   return { entryType: 'file', ...mapFileData(data, owner, repo, ref) }
 }
 
+function hasBinaryNulByte(bytes: Uint8Array): boolean {
+  const probeLen = Math.min(bytes.length, 8192)
+  for (let i = 0; i < probeLen; i++) {
+    if (bytes[i] === 0) return true
+  }
+  return false
+}
+
 /**
  * Map a contents endpoint file payload into decoded text.
  * @throws GithubError GITHUB_FILE_TOO_LARGE when the API omits the content.
@@ -655,15 +1495,7 @@ export function mapFileData(data: unknown, owner: string, repo: string, ref?: st
     return { path, htmlUrl, size, content: '' }
   }
   const bytes = Buffer.from(rawContent, 'base64')
-  const probeLen = Math.min(bytes.length, 8192)
-  let isBinary = false
-  for (let i = 0; i < probeLen; i++) {
-    if (bytes[i] === 0) {
-      isBinary = true
-      break
-    }
-  }
-  if (isBinary) {
+  if (hasBinaryNulByte(bytes)) {
     return { path, htmlUrl, size, content: '', isBinary: true }
   }
   return {
@@ -756,9 +1588,20 @@ function httpError(status: number, body: unknown, headers?: Headers): GithubErro
     }
     if (parts.length > 0) rateInfo = ' [' + parts.join('; ') + ']'
   }
+  const remaining = headers?.get('x-ratelimit-remaining')?.trim()
+  const retryAfter = headers?.get('retry-after')?.trim()
+  const isRateLimited403 = status === 403 && (
+    remaining === '0' ||
+    (retryAfter !== undefined && retryAfter.length > 0) ||
+    /rate limit|abuse detection/i.test(message)
+  )
   switch (status) {
-    case 401: return new GithubError('github requires authentication for this data' + detail + '; set a read-only GITHUB_TOKEN in ~/.dsh/.env', 'GITHUB_UNAUTHORIZED', { statusCode: status })
-    case 403: return new GithubError('github denied the request (rate limit or permissions)' + detail + rateInfo, 'GITHUB_FORBIDDEN', { statusCode: status })
+    case 401: return new GithubError('github requires authentication for this data' + detail + '; set tokenFile / GITHUB_TOKEN_FILE or a read-only GITHUB_TOKEN in ~/.dsh/.env', 'GITHUB_UNAUTHORIZED', { statusCode: status })
+    case 403:
+      if (isRateLimited403) {
+        return new GithubError('github rate limit exceeded (HTTP 403)' + detail + rateInfo, 'GITHUB_RATE_LIMITED', { statusCode: status })
+      }
+      return new GithubError('github denied the request (permissions or access restricted)' + detail + rateInfo, 'GITHUB_FORBIDDEN', { statusCode: status })
     case 404: return new GithubError('github could not find the requested resource' + detail, 'GITHUB_NOT_FOUND', { statusCode: status })
     case 422: return new GithubError('github rejected the request (HTTP 422)' + detail, 'GITHUB_API_ERROR', { statusCode: status })
     case 429: return new GithubError('github rate limit exceeded (HTTP 429)' + detail + rateInfo, 'GITHUB_RATE_LIMITED', { statusCode: status })

@@ -4,6 +4,32 @@
 GitHub Release 正文。因此**顶部那一节的标题必须正好等于 `package.json` 的 version**
 (例如 `## 0.1.4`),并且这一节要自带完整叙述 —— 正文会一直取到下一个 `## ` 为止。
 
+## 0.3.0
+
+(2026-12-25) **全面补齐 PR 审查、提交历史、版本对比与递归目录树能力，新增 `file` 行号截取与 >1MB raw 流式回退、有界 `ETag` 304 省配额缓存、`tokenFile` 热读取及 403 主限流精确归类**。
+
+### 新增只读能力与工具增强
+
+- **`github_get` 新增 7 种 `kind`**：
+  - `pr`：拉取 PR 专属元数据（`base`/`head` 分支与 SHA、draft/merged 状态、增删行数、改动文件数、issue/行内评论数）；
+  - `pr_files`：分页拉取改动文件清单与受控 patch（支持 `path` 前缀过滤，自动跳过锁文件、minified 与二进制文件 patch）；
+  - `pr_review_comments`：分页拉取行内代码评审评论（含文件路径、行号、`diffHunk` 与 reactions，补齐 `issue_comments` 盲区）；
+  - `commits` / `commit`：支持按 `ref`/`path`/`author`/`since`/`until` 分页查提交历史，以及读取单条 commit 完整说明与受控文件 diff；
+  - `compare`：支持 `base...head` 两版本/分支提交与文件变更对比（含 `normalizeGitRef` 路径穿越阻断）；
+  - `tree`：通过 `/git/trees/{ref}?recursive=1` 一次请求查看全仓骨架，支持 `path` 前缀与 `maxDepth`（1–20）过滤。
+- **`github_get(kind="file")` 按行读取与 1–5 MB 文本回退**：支持可选 1-based `startLine`/`endLine` 按行截取并附带 `L<n>:` 行号；当 `/contents` 因超 1 MB 省略 base64 正文且文件体积 `<= 5 MB` 时，自动走 `Accept: application/vnd.github.raw+json` 实时流式上限读取并保留二进制 NUL 探测保护。
+- **URL 快捷解析与搜索排序**：`github_get` 支持可选 `url` 参数自动解析仓库/Issue/PR/PR files/commit/commits/compare/blob/tree/releases 网页链接；`github_search` 新增可选原生 `sort` 与 `order`（`desc`/`asc`）参数并在代码搜索项补齐 `repository` 字段。
+
+### 省配额缓存、热凭据与错误语义
+
+- **有界 `ETag` / `If-None-Match` 条件缓存**：对 `/repos/*` GET 请求默认启用进程内有界 LRU ETag 缓存（上限 100 条 / 12 MiB，按认证指纹 + `Accept` + URL 隔离），复查未变更资源命中 `304 Not Modified` 不消耗 GitHub API 速率配额。
+- **`tokenFile` 与 `tokenEnv` 热读取**：`Config` 新增可选 `tokenFile`（每次请求异步热读取，优先于 `tokenEnv`），且 `tokenEnv` 改为每次请求动态读取，轮换 Token 无需重启宿主。
+- **403 主/次级速率限流精确归类**：当 GitHub 返回 HTTP 403 且 `x-ratelimit-remaining: 0`、携带 `Retry-After` 或返回主/次级限流提示时，精确归口为 `GITHUB_RATE_LIMITED`；普通权限/访问拒绝仍归 `GITHUB_FORBIDDEN`。
+
+### 工程、文档与测试
+
+- 更新 `cordis.patch.yml`、`skills/plugin-tool-github/SKILL.md`（保持 `<1.5 KB`）及双语 README；离线单测扩充至 37 项（覆盖全部 7 种新 `kind`、按行截取与 raw 回退、ETag 304 复播、403 限流归类、`tokenFile` 热读取、`parseGithubUrl` 与 `normalizeGitRef`），`npm run typecheck`、`npm run build`、`npm test` 全部通过。
+
 ## 0.2.7
 
 (2026-12-24) **适配 DeepSeek Harness `v0.4.0-alpha.1`、收紧 `GithubErrorCode` 强类型错误码联合、补齐运行时自解释提示并大幅精简运行期 `SKILL.md`**。

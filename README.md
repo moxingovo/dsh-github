@@ -5,18 +5,18 @@
 A **GitHub retrieval plugin** for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness).
 After install the agent gains two tools:
 
-- `github_search` — find repositories, issues/PRs, and code (`code` requires a token) with native GitHub search syntax
+- `github_search` — find repositories, issues/PRs, and code (`code` requires a token) with native GitHub search syntax and optional `sort`/`order`
   (e.g. `repo:vercel/next.js is:issue`, `agent harness language:typescript`).
-- `github_get` — read one resource in full: repository metadata (`repo`), an issue or pull-request body (`issue`),
-  paginated issue/PR comments (`issue_comments`), directory listings (`dir`), a decoded file (`file`, optionally at a specific branch or tag; auto-lists when a path is a directory), paginated releases (`releases`, newest first including pre-releases), or one release detail (`release`, by `tag` or latest stable release).
+- `github_get` — read one resource in full by `kind` + `owner`/`repo` or shortcut `url`: repository metadata (`repo`), issue/PR body (`issue`),
+  paginated issue/PR comments (`issue_comments`), PR metadata (`pr`), paginated PR diff files (`pr_files`, skipping lockfiles/binaries), inline PR review comments (`pr_review_comments`), commit history (`commits`), single commit diff (`commit`), branch/tag comparison (`compare`), recursive repository tree (`tree`), directory listings (`dir`), a decoded file (`file`, supporting `startLine`/`endLine` slicing and 1–5 MB raw streaming fallback; auto-lists directories), paginated releases (`releases`), or one release detail (`release`).
 
-Anonymous by default (60 requests per hour per IP). Set a read-only fine-grained token to unlock code
+Anonymous by default (60 requests per hour per IP; built-in bounded `ETag`/`304` cache saves quota on repeat reads). Set a read-only fine-grained token to unlock code
 search and raise the limit to 5000 per hour. Read-only by design: the plugin never creates issues,
 comments, or code.
 
 > Unofficial community plugin — not affiliated with DeepSeek or GitHub.
 >
-> **Harness compatibility**: **0.2.7** is typechecked (including `tests/`) and offline-tested against **DeepSeek Harness 0.4.0-alpha.1** (`@deepseek-ai/cordis@4.2.2-alpha.3`, `@deepseek-ai/schemastery@3.20.2-alpha.3`), declaring `engines.dsh: ">=0.1.0-0 <0.5.0-0"` for the 0.1.0–0.4.x range. Earlier releases in this line were live-verified on **0.2.2-rc.5**, **0.2.0-rc.2**, **0.1.7-rc.2**, and **0.1.6-alpha.2**.
+> **Harness compatibility**: **0.3.0** is typechecked (including `tests/`) and offline-tested against **DeepSeek Harness 0.4.0-alpha.1** (`@deepseek-ai/cordis@4.2.2-alpha.3`, `@deepseek-ai/schemastery@3.20.2-alpha.3`), declaring `engines.dsh: ">=0.1.0-0 <0.5.0-0"` for the 0.1.0–0.4.x range. Earlier releases in this line were live-verified on **0.2.2-rc.5**, **0.2.0-rc.2**, **0.1.7-rc.2**, and **0.1.6-alpha.2**.
 > Version map in [Compatibility](#compatibility).
 
 ## Install
@@ -55,8 +55,9 @@ The token is never written to configuration files, logs, or tool output.
 | Key | Default | Meaning |
 |---|---|---|
 | `baseUrl` | `https://api.github.com` | API host (must be an http/https URL). |
-| `token` | — | Literal token (secret; prefer `tokenEnv`). |
-| `tokenEnv` | `GITHUB_TOKEN` | Environment variable naming the optional token. |
+| `token` | — | Literal token (secret; prefer `tokenFile` or `tokenEnv`). |
+| `tokenFile` | — | File holding a read-only token; re-read asynchronously on every request (wins over `tokenEnv`). |
+| `tokenEnv` | `GITHUB_TOKEN` | Environment variable naming the optional token (read dynamically per request). |
 | `userAgent` | `dsh-github` | User-Agent header. |
 | `requestTimeoutMs` | `30000` | Per-request timeout (ms). |
 | `searchMaxPerPage` | `30` | Page-size ceiling for `github_search` (API maximum 100). |
@@ -79,8 +80,8 @@ service key (an earlier in-tree line did — see [Compatibility](#compatibility)
 ## Tools and error codes
 
 `github_search` takes `query` (required), `kind` (`repositories` default, `issues` — which includes
-pull requests, or `code` — requires token), `page`, and `perPage` (defaults to `min(10, searchMaxPerPage)`, capped by `searchMaxPerPage`, default 30, API max 100). `github_get` takes `kind` (`repo` | `issue` | `issue_comments` | `file` | `dir` | `releases` | `release`),
-`owner`, `repo`, plus `number` for `issue`/`issue_comments` (with optional `page`/`perPage`), `path` (required for `file`, optional for `dir`, with optional `ref`), `page`/`perPage` for `releases` (default 10, max 50), and optional `tag` for `release` (omitting `tag` — or passing a blank one — fetches the latest non-prerelease release). File paths and release tags are
+pull requests, or `code` — requires token), optional `sort`/`order` (`desc` | `asc`), `page`, and `perPage` (defaults to `min(10, searchMaxPerPage)`, capped by `searchMaxPerPage`, default 30, API max 100). `github_get` takes `kind` (`repo` | `issue` | `issue_comments` | `pr` | `pr_files` | `pr_review_comments` | `commits` | `commit` | `compare` | `tree` | `file` | `dir` | `releases` | `release`),
+`owner`, `repo` (or shortcut `url`), plus `number` for issue/PR kinds, `path`/`ref`/`startLine`/`endLine` for `file`/`dir`/`commits`/`commit`/`tree`/`pr_files`, `base`/`head` for `compare`, `maxDepth` for `tree`, `author`/`since`/`until` for `commits`, `page`/`perPage` for paginated kinds, and optional `tag` for `release`. File paths, Git refs, and release tags are
 percent-encoded segment by segment, so spaces, non-ASCII names and `#`/`?` work; with `ref` the returned
 `htmlUrl` points at that revision rather than HEAD.
 
@@ -89,19 +90,19 @@ Tools fail with structured errors carrying these codes:
 | Code | Meaning |
 |---|---|
 | `GITHUB_UNAUTHORIZED` | 401 — needs a token (typically code search). |
-| `GITHUB_FORBIDDEN` | 403 — rate limit or insufficient permissions (surfaces `x-ratelimit-remaining` and reset time). |
-| `GITHUB_RATE_LIMITED` | 429 — secondary rate limit (surfaces `retry-after` and rate-limit headers). |
+| `GITHUB_FORBIDDEN` | 403 — insufficient permissions or restricted access (surfaces rate-limit headers when present). |
+| `GITHUB_RATE_LIMITED` | 429 or 403 rate-limit exhaustion — primary (`x-ratelimit-remaining: 0`) or secondary (`retry-after` / abuse limit), surfacing reset time when present. |
 | `GITHUB_NOT_FOUND` | 404 — repository, issue, path, or release tag does not exist (also returned by `kind="release"` without `tag` when a repo has only pre-releases; fall back to `kind="releases"`). |
-| `GITHUB_BAD_REQUEST` | Invalid arguments (e.g. bad numeric params, `dir` pointing at a file) or blocked path traversal (`.`, `..`, or empty path segments in `owner`/`repo`/`path`/`tag`). |
+| `GITHUB_BAD_REQUEST` | Invalid arguments (e.g. bad numeric params, invalid `url`/`startLine`/`endLine`, `dir` pointing at a file) or blocked path/ref traversal (`.`, `..`, or empty segments). |
 | `GITHUB_API_ERROR` | 422 unprocessable request (e.g. invalid search syntax), or another non-2xx status (including reverse-proxy HTML error pages). |
 | `GITHUB_BAD_RESPONSE` | HTTP 2xx response whose body is not valid JSON (e.g. misconfigured reverse-proxy HTML page). |
 | `GITHUB_REDIRECT_REFUSED` | A redirect was refused — the credential-safety guard. |
-| `GITHUB_TLS_UNTRUSTED` | The HTTPS connection was re-signed by a proxy, antivirus scanner, or a local accelerator, and this runtime trusts only its built-in CA list — see the TLS caveat under Skills. |
+| `GITHUB_TLS_UNTRUSTED` | The HTTPS connection was re-signed by a proxy, antivirus scanner, or local accelerator and this runtime trusts only its built-in CA list — start with `NODE_EXTRA_CA_CERTS` or `NODE_OPTIONS=--use-system-ca` (never put `NODE_OPTIONS` in `~/.dsh/.env`), or point `baseUrl` at an endpoint you control. |
 | `GITHUB_REQUEST_FAILED` | Network failure, including timeouts (transient socket resets retry once; carries underlying code e.g. `[ECONNREFUSED]`). |
-| `GITHUB_FILE_TOO_LARGE` | The API does not inline files over 1MB, so no content is returned. |
+| `GITHUB_FILE_TOO_LARGE` | The file exceeds the 5 MB raw streaming ceiling (1–5 MB files fall back automatically from base64 `/contents` to streaming `vnd.github.raw+json`). |
 
-Two independent boundaries apply to file reads: the API inlines at most 1MB (`GITHUB_FILE_TOO_LARGE`
-above), and the tool truncates at `fileMaxChars` (default 200000) with `truncated: true`.
+Two independent boundaries apply to file reads: the provider streams text files up to 5 MB (`GITHUB_FILE_TOO_LARGE`
+above), and the tool slices by optional `startLine`/`endLine` and truncates at `fileMaxChars` (default 200000) with `truncated: true`.
 
 ## Skills
 
@@ -130,8 +131,8 @@ Either way the agent consults the matching skill before calling the tools.
 
 ## Security
 
-- The token is read from the environment (or an explicit literal config value) only; it never enters
-  logs or tool output.
+- The token is read only from an explicit literal config value, a hot-reloaded `tokenFile`, or the
+  configured environment variable (`tokenEnv`); it never enters logs or tool output.
 - Every request refuses redirects, so the token can never be forwarded to another origin.
 - The token is sent only to the configured API host (`api.github.com` by default).
 - No write operations of any kind: the plugin cannot create issues, comment, or push code.
@@ -142,7 +143,7 @@ Node 24 or newer (DSH 0.3.0+ requires Node `^24.22.3 || >=26.13.1`):
 
 ```sh
 npm ci
-npm test          # 33 tests, fully offline (mocked HTTP)
+npm test          # 37 tests, fully offline (mocked HTTP)
 npm run typecheck # runs against the published DeepSeek Harness packages (src/ + tests/)
 npm run build
 ```
@@ -160,6 +161,7 @@ The repo pins its dependency tree in `package-lock.json`, and CI runs exactly th
 
 | Plugin | DeepSeek Harness | Notes |
 |---|---|---|
+| 0.3.0 | **0.4.0-alpha.1** (offline verified); `engines.dsh`: `0.1.0–0.4.x` | Added `github_get` kinds `pr`, `pr_files` (lockfile/binary patch skip), `pr_review_comments`, `commits`, `commit`, `compare`, and `tree` (recursive skeleton); added `url` shortcut parsing, `file` `startLine`/`endLine` slicing + 1–5 MB `vnd.github.raw+json` streaming fallback, bounded in-memory `ETag`/`304` quota-saving cache, hot-reloaded `tokenFile`/`tokenEnv`, `github_search` `sort`/`order`, and 403 primary rate-limit mapping to `GITHUB_RATE_LIMITED` (37 tests). |
 | 0.2.7 | **0.4.0-alpha.1** (offline verified); `engines.dsh`: `0.1.0–0.4.x` | Raised `engines.dsh` (`>=0.1.0-0 <0.5.0-0`) and prerelease `peerDependencies` (`>=0.3.1-0`, `>=0.4.0-0`, `cordis >=4.2.2-alpha.0`, `schemastery >=3.20.2-alpha.0`); upgraded `devDependencies` & `package-lock.json` to `@deepseek-ai/*@0.4.0-alpha.1` + `cordis@~4.2.2-alpha.3` + `schemastery@~3.20.2-alpha.3`; tightened `GithubErrorCode` union (11 codes) with self-explanatory TLS/auth/latest-release-404 hints, trimmed runtime `SKILL.md` to concise cross-tool & fallback rules, documented DSH `0.3.0-rc.3+` Chat mode allowlist, and expanded drift/regression tests (33 tests). |
 | 0.2.6 | **0.3.0-alpha.1** (offline verified); `engines.dsh`: `0.1.0–0.3.x` | Added `github_get` `kind="releases"` (paginated list with UTC timestamps and `Link`-header pagination) and `kind="release"` (by `tag` or latest stable, with full notes, assets, and tag traversal blocking); expanded `plugin-tool-github` skill with release workflow and non-anonymous API fallback rules (32 tests). |
 | 0.2.5 | **0.3.0-alpha.1** (offline verified); `engines.dsh`: `0.1.0–0.3.x` | Added `engines.dsh` (`>=0.1.0-0 <0.4.0-0`) & `engines.node`, precise prerelease `peerDependencies`, `HarnessError` + `[CODE]` error propagation through `ctx.tools.execute()`, `tsconfig.typecheck.json` covering `tests/`, `order: 2160`, GHE origin preservation, `encoding`/numeric/body-read hardening, and `@types/node` 24 (27 tests). |
@@ -174,7 +176,7 @@ The repo pins its dependency tree in `package-lock.json`, and CI runs exactly th
 | 0.1.2 | 0.1.0 – 0.1.6 | Path encoding + ref-aware `htmlUrl`. |
 | 0.1.0–0.1.1 | 0.1.0 line | `github_search` / `github_get`. |
 
-Typecheck (covering `src/` and `tests/`), build, and all 33 offline tests pass against `@deepseek-ai/*@0.4.0-alpha.1`.
+Typecheck (covering `src/` and `tests/`), build, and all 37 offline tests pass against `@deepseek-ai/*@0.4.0-alpha.1`.
 
 ## License
 
