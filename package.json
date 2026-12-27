@@ -1,7 +1,7 @@
 {
   "name": "dsh-plugin-github",
-  "version": "0.3.1",
-  "description": "DeepSeek Harness plugin: GitHub repository/issue/code search, repo/issue/PR/commit/compare/tree/release details, directory listings, and line-ranged file reading tools (github_search / github_get). Anonymous by default; an optional read-only fine-grained token unlocks code search and raises the rate limit.",
+  "version": "0.3.2",
+  "description": "DeepSeek Harness read-only GitHub plugin (github_search / github_get): search repos/issues/code, inspect PR diffs, review comments, commits, compare, tree, line-ranged files & releases.",
   "keywords": [
     "deepseek-harness",
     "dsh-plugin",
@@ -32,13 +32,13 @@
     }
   },
   "engines": {
-    "dsh": ">=0.1.0-0 <0.5.0-0",
+    "dsh": ">=0.1.6-0 <0.5.0-0",
     "node": ">=22.0.0"
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": ">=4.0.0 <5.0.0 || >=4.0.1-0 <5.0.0 || >=4.0.5-0 <5.0.0 || >=4.0.6-0 <5.0.0 || >=4.2.0-alpha.0 <5.0.0 || >=4.2.2-alpha.0 <5.0.0",
-    "@deepseek-ai/dsh-system-prompt": ">=0.0.1-rc.1 <0.5.0-0 || >=0.1.0-0 <0.5.0-0 || >=0.1.1-0 <0.5.0-0 || >=0.1.2-0 <0.5.0-0 || >=0.1.3-0 <0.5.0-0 || >=0.1.5-0 <0.5.0-0 || >=0.1.6-0 <0.5.0-0 || >=0.1.7-0 <0.5.0-0 || >=0.2.0-0 <0.5.0-0 || >=0.2.1-0 <0.5.0-0 || >=0.2.2-0 <0.5.0-0 || >=0.2.3-0 <0.5.0-0 || >=0.3.0-0 <0.5.0-0 || >=0.3.1-0 <0.5.0-0 || >=0.4.0-0 <0.5.0-0",
-    "@deepseek-ai/dsh-tools": ">=0.0.1-rc.1 <0.5.0-0 || >=0.1.0-0 <0.5.0-0 || >=0.1.1-0 <0.5.0-0 || >=0.1.2-0 <0.5.0-0 || >=0.1.3-0 <0.5.0-0 || >=0.1.5-0 <0.5.0-0 || >=0.1.6-0 <0.5.0-0 || >=0.1.7-0 <0.5.0-0 || >=0.2.0-0 <0.5.0-0 || >=0.2.1-0 <0.5.0-0 || >=0.2.2-0 <0.5.0-0 || >=0.2.3-0 <0.5.0-0 || >=0.3.0-0 <0.5.0-0 || >=0.3.1-0 <0.5.0-0 || >=0.4.0-0 <0.5.0-0",
+    "@deepseek-ai/dsh-system-prompt": ">=0.1.6-0 <0.5.0-0 || >=0.1.7-0 <0.5.0-0 || >=0.2.0-0 <0.5.0-0 || >=0.2.1-0 <0.5.0-0 || >=0.2.2-0 <0.5.0-0 || >=0.2.3-0 <0.5.0-0 || >=0.3.0-0 <0.5.0-0 || >=0.3.1-0 <0.5.0-0 || >=0.4.0-0 <0.5.0-0",
+    "@deepseek-ai/dsh-tools": ">=0.1.6-0 <0.5.0-0 || >=0.1.7-0 <0.5.0-0 || >=0.2.0-0 <0.5.0-0 || >=0.2.1-0 <0.5.0-0 || >=0.2.2-0 <0.5.0-0 || >=0.2.3-0 <0.5.0-0 || >=0.3.0-0 <0.5.0-0 || >=0.3.1-0 <0.5.0-0 || >=0.4.0-0 <0.5.0-0",
     "@deepseek-ai/schemastery": ">=3.18.0 <4.0.0 || >=3.18.1-0 <4.0.0 || >=3.18.5-0 <4.0.0 || >=3.18.6-0 <4.0.0 || >=3.20.0-alpha.0 <4.0.0 || >=3.20.2-alpha.0 <4.0.0"
   },
   "devDependencies": {
@@ -53,6 +53,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "test": "vitest run",
+    "test:live": "node scripts/live-contract.mjs --live",
     "typecheck": "tsc -p tsconfig.typecheck.json --noEmit",
     "prepublishOnly": "npm run build"
   }

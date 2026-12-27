@@ -4,6 +4,7 @@
  */
 import type { Context } from '@deepseek-ai/cordis';
 import { safeSlice } from './provider.ts';
+import type { ParseGithubUrlOptions } from './provider.ts';
 import type { GithubCommitDetail, GithubCommitsResult, GithubCompareResult, GithubFileResult, GithubIssueCommentsResult, GithubIssueDetail, GithubPrDetail, GithubPrFilesResult, GithubPrReviewCommentsResult, GithubProviderLike, GithubReleaseDetail, GithubReleasesResult, GithubRepoDetail, GithubSearchKind, GithubSearchOrder, GithubTreeResult } from './types.ts';
 export { safeSlice };
 /**
@@ -129,7 +130,7 @@ export declare function parseGetArgs(args: {
     until?: string;
     page?: number;
     perPage?: number;
-}): ParsedGetArgs;
+}, urlOptions?: ParseGithubUrlOptions): ParsedGetArgs;
 /**
  * Bound the file content at the value level, supporting optional 1-based
  * `[startLine, endLine]` slicing and marking any character truncation.
@@ -182,4 +183,4 @@ export declare function applyGithubSearchTool(ctx: Context, service: GithubProvi
 /**
  * Register the github_get tool.
  */
-export declare function applyGithubGetTool(ctx: Context, service: GithubProviderLike, maxChars: number, timeoutMs: number): void;
+export declare function applyGithubGetTool(ctx: Context, service: GithubProviderLike, maxChars: number, timeoutMs: number, allowedUrlHosts?: readonly string[]): void;

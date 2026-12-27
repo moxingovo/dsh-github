@@ -26,6 +26,10 @@ export declare const GITHUB_SEARCH_RESULT_CAP = 1000;
 export declare const GITHUB_RAW_FILE_MAX_BYTES: number;
 /** Ceiling for streaming JSON API response reads (25 MiB). */
 export declare const GITHUB_JSON_RESPONSE_MAX_BYTES: number;
+/** Ceiling for streaming non-2xx error response body reads (1 MiB). */
+export declare const GITHUB_ERROR_BODY_MAX_BYTES: number;
+/** Maximum allowed size for a `tokenFile` (4 KiB) to prevent accidental large-file reads. */
+export declare const GITHUB_TOKEN_FILE_MAX_BYTES: number;
 /** Default allowed hostnames for `parseGithubUrl`. */
 export declare const GITHUB_DEFAULT_ALLOWED_URL_HOSTS: readonly string[];
 /** Default bounded ETag cache entry ceiling. */
@@ -36,11 +40,11 @@ export declare const GITHUB_ETAG_CACHE_MAX_BYTES: number;
 export declare function safeSlice(text: string, maxChars: number): string;
 /** Reject blank names, invalid characters, and dot/dot-dot traversal segments. */
 export declare function assertSafeRepoSegment(value: string, label: 'owner' | 'repo'): string;
-/** Normalize a repository-relative path and reject any "." or ".." traversal segments. */
+/** Normalize a repository-relative path and reject any "." or ".." traversal segments or control characters. */
 export declare function normalizeRepoPath(rawPath: string): string;
-/** Validate a release tag name and reject blank values or empty/"."/".." path segments. */
+/** Validate a release tag name and reject blank values, control characters, or empty/"."/".." path segments. */
 export declare function normalizeReleaseTag(rawTag: string): string;
-/** Validate a Git ref (branch, tag, or SHA) and reject traversal segments, spaces, or query/fragment delimiters. */
+/** Validate a Git ref (branch, tag, or SHA) and reject traversal segments, spaces, control chars, or query/fragment delimiters. */
 export declare function normalizeGitRef(rawRef: string, label?: string): string;
 /** Parsed fields extracted from a canonical GitHub web URL (e.g. PR, issue, blob, tree, commit, compare, release). */
 export interface ParsedGithubUrl {
@@ -53,6 +57,8 @@ export interface ParsedGithubUrl {
     readonly tag?: string;
     readonly base?: string;
     readonly head?: string;
+    readonly startLine?: number;
+    readonly endLine?: number;
 }
 /** Return true when hostname points to a local loopback interface (localhost, 127.0.0.0/8, ::1). */
 export declare function isLoopbackHostname(hostname: string): boolean;
@@ -96,6 +102,10 @@ export interface GithubApiProviderOptions {
  * (e.g. `https://proxy.example/https://api.github.com` stays intact).
  */
 export declare function buildApiUrl(baseUrl: string, path: string, params: Readonly<Record<string, string | number>>): URL;
+/** Expand a leading `~` or `~/` (or `~\`) segment against the current user's home directory. */
+export declare function expandTildePath(filePath: string): string;
+/** Infer the GitHub web origin for fallback HTML links from the configured API baseUrl. */
+export declare function inferWebOriginFromBaseUrl(baseUrl: string): string;
 /** The REST provider with bounded in-memory ETag/304 conditional caching and dynamic token resolution. */
 export declare class GithubApiProvider {
     readonly id = "github-api";
@@ -107,6 +117,8 @@ export declare class GithubApiProvider {
     constructor(options?: GithubApiProviderOptions);
     /** Always usable: anonymous access needs no credentials. */
     available(): boolean;
+    /** Clear all in-memory ETag cache entries (invoked on plugin dispose). */
+    clearCache(): void;
     /** Search repositories, issues, or code. */
     search(request: GithubSearchRequest, signal?: AbortSignal): Promise<GithubSearchResult>;
     /** Fetch one repository's metadata. */
@@ -217,10 +229,12 @@ export declare class GithubApiProvider {
     }, signal?: AbortSignal): Promise<GithubReleaseDetail>;
     /**
      * Resolve the optional Bearer token dynamically: literal `token` >
-     * `tokenFile` (re-read asynchronously on every request) > `process.env[tokenEnv]`
-     * > optional `tokenResolver`.
+     * `tokenFile` (expands `~/`, capped at 4 KiB, re-read asynchronously on every
+     * request) > `process.env[tokenEnv]` > optional `tokenResolver`.
      */
     private resolveToken;
+    /** Fail closed when credentials are configured for a non-loopback plain HTTP baseUrl. */
+    private assertCredentialTransport;
     private authFingerprint;
     private etagGet;
     private etagSet;

@@ -9,7 +9,9 @@
  */
 
 import { createHash } from 'node:crypto'
-import { readFile } from 'node:fs/promises'
+import { readFile, stat } from 'node:fs/promises'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
 import type {
   GithubCommitDetail,
   GithubCommitSummary,
@@ -66,7 +68,11 @@ export const GITHUB_RAW_FILE_MAX_BYTES = 5 * 1024 * 1024
 /** Ceiling for streaming JSON API response reads (25 MiB). */
 export const GITHUB_JSON_RESPONSE_MAX_BYTES = 25 * 1024 * 1024
 
-const GITHUB_ERROR_BODY_MAX_BYTES = 1 * 1024 * 1024
+/** Ceiling for streaming non-2xx error response body reads (1 MiB). */
+export const GITHUB_ERROR_BODY_MAX_BYTES = 1 * 1024 * 1024
+
+/** Maximum allowed size for a `tokenFile` (4 KiB) to prevent accidental large-file reads. */
+export const GITHUB_TOKEN_FILE_MAX_BYTES = 4 * 1024
 
 /** Default allowed hostnames for `parseGithubUrl`. */
 export const GITHUB_DEFAULT_ALLOWED_URL_HOSTS: readonly string[] = ['github.com', 'www.github.com']
@@ -137,8 +143,11 @@ export function assertSafeRepoSegment(value: string, label: 'owner' | 'repo'): s
   return trimmed
 }
 
-/** Normalize a repository-relative path and reject any "." or ".." traversal segments. */
+/** Normalize a repository-relative path and reject any "." or ".." traversal segments or control characters. */
 export function normalizeRepoPath(rawPath: string): string {
+  if (/[\x00-\x1f\x7f\\]/.test(rawPath)) {
+    throw new GithubError('github path must not contain control characters or backslashes', 'GITHUB_BAD_REQUEST')
+  }
   const cleaned = rawPath.trim().replace(/^\/+|\/+$/g, '')
   if (cleaned.length === 0) return ''
   const segments = cleaned.split('/')
@@ -150,11 +159,14 @@ export function normalizeRepoPath(rawPath: string): string {
   return cleaned
 }
 
-/** Validate a release tag name and reject blank values or empty/"."/".." path segments. */
+/** Validate a release tag name and reject blank values, control characters, or empty/"."/".." path segments. */
 export function normalizeReleaseTag(rawTag: string): string {
   const trimmed = rawTag.trim()
   if (trimmed.length === 0) {
     throw new GithubError('github tag must be a non-empty string', 'GITHUB_BAD_REQUEST')
+  }
+  if (/[\x00-\x1f\x7f\\]/.test(trimmed)) {
+    throw new GithubError('github tag must not contain control characters or backslashes', 'GITHUB_BAD_REQUEST')
   }
   for (const seg of trimmed.split('/')) {
     if (seg.length === 0 || seg === '.' || seg === '..') {
@@ -164,14 +176,14 @@ export function normalizeReleaseTag(rawTag: string): string {
   return trimmed
 }
 
-/** Validate a Git ref (branch, tag, or SHA) and reject traversal segments, spaces, or query/fragment delimiters. */
+/** Validate a Git ref (branch, tag, or SHA) and reject traversal segments, spaces, control chars, or query/fragment delimiters. */
 export function normalizeGitRef(rawRef: string, label = 'ref'): string {
   const trimmed = rawRef.trim()
   if (trimmed.length === 0) {
     throw new GithubError('github ' + label + ' must be a non-empty string', 'GITHUB_BAD_REQUEST')
   }
-  if (/[\s?#\\]/.test(trimmed) || trimmed.includes('..')) {
-    throw new GithubError('github ' + label + ' must not contain whitespace, "..", "?", "#", or "\\"', 'GITHUB_BAD_REQUEST')
+  if (/[\x00-\x1f\x7f\s?#\\]/.test(trimmed) || trimmed.includes('..')) {
+    throw new GithubError('github ' + label + ' must not contain whitespace, control characters, "..", "?", "#", or "\\"', 'GITHUB_BAD_REQUEST')
   }
   for (const seg of trimmed.split('/')) {
     if (seg.length === 0 || seg === '.' || seg === '..') {
@@ -192,6 +204,8 @@ export interface ParsedGithubUrl {
   readonly tag?: string
   readonly base?: string
   readonly head?: string
+  readonly startLine?: number
+  readonly endLine?: number
 }
 
 function normalizeHostname(hostname: string): string {
@@ -292,7 +306,29 @@ export function parseGithubUrl(rawUrl: string, options: ParseGithubUrlOptions = 
     const ref = normalizeGitRef(segments[3]!, 'ref')
     const path = normalizeRepoPath(segments.slice(4).join('/'))
     if (path.length === 0) throw new GithubError('github blob url is missing a file path', 'GITHUB_BAD_REQUEST')
-    return { kind: 'file', owner, repo, ref, path }
+    let startLine: number | undefined
+    let endLine: number | undefined
+    if (parsed.hash.length > 0) {
+      const lineMatch = /^#L(\d+)(?:-L?(\d+))?$/i.exec(parsed.hash)
+      if (lineMatch !== null) {
+        startLine = assertPositiveInt(Number(lineMatch[1]), 'startLine')
+        endLine = lineMatch[2] !== undefined
+          ? assertPositiveInt(Number(lineMatch[2]), 'endLine')
+          : startLine
+        if (endLine < startLine) {
+          throw new GithubError('github url line range endLine must be >= startLine', 'GITHUB_BAD_REQUEST')
+        }
+      }
+    }
+    return {
+      kind: 'file',
+      owner,
+      repo,
+      ref,
+      path,
+      ...(startLine === undefined ? {} : { startLine }),
+      ...(endLine === undefined ? {} : { endLine }),
+    }
   }
   if (section === 'tree' && segments.length >= 4) {
     const ref = normalizeGitRef(segments[3]!, 'ref')
@@ -370,6 +406,66 @@ function encodePathSegments(value: string): string {
   return value.split('/').map(segment => encodeURIComponent(segment)).join('/')
 }
 
+/** Expand a leading `~` or `~/` (or `~\`) segment against the current user's home directory. */
+export function expandTildePath(filePath: string): string {
+  if (filePath === '~') return homedir()
+  if (filePath.startsWith('~/') || filePath.startsWith('~\\')) {
+    return join(homedir(), filePath.slice(2))
+  }
+  return filePath
+}
+
+/** Validate a resolved Bearer token to keep multiline/non-ASCII values out of HTTP headers. */
+function assertValidTokenValue(raw: string, source: string): string {
+  const trimmed = raw.trim()
+  if (trimmed.length === 0) return ''
+  if (!/^[\x21-\x7e]+$/.test(trimmed)) {
+    throw new GithubError(
+      'github token from ' + source + ' must be a single-line printable ASCII token without spaces or control characters',
+      'GITHUB_BAD_REQUEST',
+    )
+  }
+  return trimmed
+}
+
+/** Infer the GitHub web origin for fallback HTML links from the configured API baseUrl. */
+export function inferWebOriginFromBaseUrl(baseUrl: string): string {
+  try {
+    const parsed = new URL(baseUrl)
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return 'https://github.com'
+    const host = normalizeHostname(parsed.hostname)
+    if (host === 'api.github.com' || parsed.pathname.toLowerCase().includes('api.github.com')) {
+      return 'https://github.com'
+    }
+    if (host.startsWith('api.') && host.length > 4) {
+      const portPart = parsed.port.length > 0 ? ':' + parsed.port : ''
+      return parsed.protocol + '//' + host.slice(4) + portPart
+    }
+    return parsed.origin
+  } catch {
+    return 'https://github.com'
+  }
+}
+
+/** Build the structured message for refused 3xx responses, surfacing same-origin HTTPS rename hints safely. */
+function formatRedirectRefusedMessage(status: number, requestUrl: URL, headers: Headers): string {
+  const base = 'github refused a redirect (HTTP ' + String(status) + ') from ' + requestUrl.host
+  if (requestUrl.protocol !== 'https:' || (status !== 301 && status !== 302 && status !== 307 && status !== 308)) {
+    return base
+  }
+  const location = headers.get('location')?.trim()
+  if (location === undefined || location.length === 0) return base
+  try {
+    const target = new URL(location, requestUrl)
+    if (target.origin === requestUrl.origin && target.protocol === 'https:') {
+      return base + '; same-origin target: ' + target.pathname + ' (the repository may have been renamed or moved)'
+    }
+  } catch {
+    // Ignore malformed Location headers.
+  }
+  return base
+}
+
 /** The REST provider with bounded in-memory ETag/304 conditional caching and dynamic token resolution. */
 export class GithubApiProvider {
   readonly id = GITHUB_PROVIDER_ID
@@ -389,6 +485,12 @@ export class GithubApiProvider {
   /** Always usable: anonymous access needs no credentials. */
   available(): boolean {
     return true
+  }
+
+  /** Clear all in-memory ETag cache entries (invoked on plugin dispose). */
+  clearCache(): void {
+    this.etagCache.clear()
+    this.etagCurrentBytes = 0
   }
 
   /** Search repositories, issues, or code. */
@@ -586,17 +688,19 @@ export class GithubApiProvider {
     const encodedPath = cleanedPath.length === 0 ? '' : encodePathSegments(cleanedPath)
     const endpoint = '/repos/' + encodeURIComponent(owner) + '/' + encodeURIComponent(repo) + '/contents' + (encodedPath.length > 0 ? '/' + encodedPath : '')
     const refSegment = ref !== undefined ? encodeURIComponent(ref) : 'HEAD'
-    const fallbackHtmlUrl = 'https://github.com/' + encodeURIComponent(owner) + '/' + encodeURIComponent(repo) + '/blob/' + refSegment + '/' + encodePathSegments(cleanedPath)
+    const webOrigin = inferWebOriginFromBaseUrl(this.options.baseUrl ?? GITHUB_DEFAULT_BASE_URL)
+    const fallbackHtmlUrl = webOrigin + '/' + encodeURIComponent(owner) + '/' + encodeURIComponent(repo) + '/blob/' + refSegment + '/' + encodePathSegments(cleanedPath)
     let data: unknown
     try {
       data = await this.requestJson(endpoint, params, signal)
     } catch (error: unknown) {
       if (cleanedPath.length > 0 && isContentsTooLargeError(error)) {
         const bytes = await this.requestRawBytes(endpoint, params, GITHUB_RAW_FILE_MAX_BYTES, signal)
-        if (hasBinaryNulByte(bytes)) {
+        const decoded = decodeTextBytes(bytes)
+        if (decoded.isBinary) {
           return { entryType: 'file', path: cleanedPath, htmlUrl: fallbackHtmlUrl, size: bytes.byteLength, content: '', isBinary: true }
         }
-        return { entryType: 'file', path: cleanedPath, htmlUrl: fallbackHtmlUrl, size: bytes.byteLength, content: Buffer.from(bytes).toString('utf8') }
+        return { entryType: 'file', path: cleanedPath, htmlUrl: fallbackHtmlUrl, size: bytes.byteLength, content: decoded.content }
       }
       throw error
     }
@@ -614,12 +718,13 @@ export class GithubApiProvider {
       if (needsRawFallback) {
         const bytes = await this.requestRawBytes(endpoint, params, GITHUB_RAW_FILE_MAX_BYTES, signal)
         const path = nonEmptyString(record.path) ?? cleanedPath
-        const resolvedFallbackUrl = 'https://github.com/' + encodeURIComponent(owner) + '/' + encodeURIComponent(repo) + '/blob/' + refSegment + '/' + encodePathSegments(path)
+        const resolvedFallbackUrl = webOrigin + '/' + encodeURIComponent(owner) + '/' + encodeURIComponent(repo) + '/blob/' + refSegment + '/' + encodePathSegments(path)
         const htmlUrl = nonEmptyString(record.html_url) ?? resolvedFallbackUrl
-        if (hasBinaryNulByte(bytes)) {
+        const decoded = decodeTextBytes(bytes)
+        if (decoded.isBinary) {
           return { entryType: 'file', path, htmlUrl, size: bytes.byteLength || size, content: '', isBinary: true }
         }
-        return { entryType: 'file', path, htmlUrl, size: bytes.byteLength || size, content: Buffer.from(bytes).toString('utf8') }
+        return { entryType: 'file', path, htmlUrl, size: bytes.byteLength || size, content: decoded.content }
       }
     }
     return mapContentData(data, owner, repo, cleanedPath, ref)
@@ -689,35 +794,75 @@ export class GithubApiProvider {
 
   /**
    * Resolve the optional Bearer token dynamically: literal `token` >
-   * `tokenFile` (re-read asynchronously on every request) > `process.env[tokenEnv]`
-   * > optional `tokenResolver`.
+   * `tokenFile` (expands `~/`, capped at 4 KiB, re-read asynchronously on every
+   * request) > `process.env[tokenEnv]` > optional `tokenResolver`.
    */
   private async resolveToken(): Promise<string | undefined> {
-    const literal = this.options.token?.trim()
-    if (literal !== undefined && literal.length > 0) return literal
+    if (this.options.token !== undefined) {
+      const literal = assertValidTokenValue(this.options.token, 'token')
+      if (literal.length > 0) return literal
+    }
     const file = this.options.tokenFile?.trim()
     if (file !== undefined && file.length > 0) {
+      const resolvedPath = expandTildePath(file)
+      let fileSize: number | undefined
       try {
-        const text = (await readFile(file, 'utf8')).trim()
-        if (text.length > 0) return text
+        fileSize = (await stat(resolvedPath)).size
       } catch {
         // Missing or unreadable tokenFile falls through gracefully.
+      }
+      if (fileSize !== undefined) {
+        if (fileSize > GITHUB_TOKEN_FILE_MAX_BYTES) {
+          throw new GithubError(
+            'github tokenFile exceeds maximum size of ' + String(GITHUB_TOKEN_FILE_MAX_BYTES) + ' bytes',
+            'GITHUB_BAD_REQUEST',
+          )
+        }
+        let rawText: string | undefined
+        try {
+          rawText = await readFile(resolvedPath, 'utf8')
+        } catch {
+          // Unreadable tokenFile falls through gracefully.
+        }
+        if (rawText !== undefined) {
+          const text = assertValidTokenValue(rawText, 'tokenFile')
+          if (text.length > 0) return text
+        }
       }
     }
     const envName = this.options.tokenEnv?.trim()
     if (envName !== undefined && envName.length > 0) {
-      const value = process.env[envName]?.trim()
-      if (value !== undefined && value.length > 0) return value
+      const rawEnv = process.env[envName]
+      if (rawEnv !== undefined) {
+        const value = assertValidTokenValue(rawEnv, 'environment variable ' + envName)
+        if (value.length > 0) return value
+      }
     }
     if (this.options.tokenResolver !== undefined) {
+      let resolvedRaw: string | undefined
       try {
-        const resolved = (await this.options.tokenResolver())?.trim()
-        if (resolved !== undefined && resolved.length > 0) return resolved
+        resolvedRaw = await this.options.tokenResolver()
       } catch {
         // Resolver errors fall through to anonymous access.
       }
+      if (resolvedRaw !== undefined) {
+        const resolved = assertValidTokenValue(resolvedRaw, 'tokenResolver')
+        if (resolved.length > 0) return resolved
+      }
     }
     return undefined
+  }
+
+  /** Fail closed when credentials are configured for a non-loopback plain HTTP baseUrl. */
+  private assertCredentialTransport(url: URL, rawToken: string | undefined): string | undefined {
+    if (rawToken === undefined || rawToken.length === 0) return undefined
+    if (!isCredentialSafeUrl(url)) {
+      throw new GithubError(
+        'github refused to send credentials over non-loopback plain HTTP (' + url.origin + '); use HTTPS for baseUrl or remove token/tokenFile/tokenEnv for anonymous requests',
+        'GITHUB_BAD_REQUEST',
+      )
+    }
+    return rawToken
   }
 
   private authFingerprint(token: string | undefined): string {
@@ -781,7 +926,7 @@ export class GithubApiProvider {
   ): Promise<{ body: unknown; headers: Headers }> {
     const url = buildApiUrl(this.options.baseUrl ?? GITHUB_DEFAULT_BASE_URL, path, params)
     const rawToken = await this.resolveToken()
-    const effectiveToken = isCredentialSafeUrl(url) ? rawToken : undefined
+    const effectiveToken = this.assertCredentialTransport(url, rawToken)
     const ua = this.options.userAgent?.trim()
     const headers: Record<string, string> = {
       accept: 'application/vnd.github+json',
@@ -825,9 +970,12 @@ export class GithubApiProvider {
     }
     if (response.status >= 300 && response.status < 400) {
       void response.body?.cancel().catch(() => undefined)
-      throw new GithubError('github refused a redirect (HTTP ' + response.status + ') from ' + url.host, 'GITHUB_REDIRECT_REFUSED', { statusCode: response.status })
+      throw new GithubError(formatRedirectRefusedMessage(response.status, url, response.headers), 'GITHUB_REDIRECT_REFUSED', { statusCode: response.status })
     }
-    const rawText = await readResponseTextWithLimit(response, GITHUB_JSON_RESPONSE_MAX_BYTES, url, signal)
+    const maxBodyBytes = response.status >= 200 && response.status < 300
+      ? GITHUB_JSON_RESPONSE_MAX_BYTES
+      : GITHUB_ERROR_BODY_MAX_BYTES
+    const rawText = await readResponseTextWithLimit(response, maxBodyBytes, url, signal)
     if (response.status < 200 || response.status >= 300) {
       let errorBody: unknown = {}
       try {
@@ -875,7 +1023,7 @@ export class GithubApiProvider {
   ): Promise<Uint8Array> {
     const url = buildApiUrl(this.options.baseUrl ?? GITHUB_DEFAULT_BASE_URL, path, params)
     const rawToken = await this.resolveToken()
-    const effectiveToken = isCredentialSafeUrl(url) ? rawToken : undefined
+    const effectiveToken = this.assertCredentialTransport(url, rawToken)
     const ua = this.options.userAgent?.trim()
     const headers: Record<string, string> = {
       accept: 'application/vnd.github.raw+json',
@@ -907,7 +1055,7 @@ export class GithubApiProvider {
     if (response === undefined) throw requestFailure(lastError, url)
     if (response.status >= 300 && response.status < 400) {
       void response.body?.cancel().catch(() => undefined)
-      throw new GithubError('github refused a redirect (HTTP ' + response.status + ') from ' + url.host, 'GITHUB_REDIRECT_REFUSED', { statusCode: response.status })
+      throw new GithubError(formatRedirectRefusedMessage(response.status, url, response.headers), 'GITHUB_REDIRECT_REFUSED', { statusCode: response.status })
     }
     if (response.status < 200 || response.status >= 300) {
       const rawText = await readResponseTextWithLimit(response, GITHUB_ERROR_BODY_MAX_BYTES, url, signal)
@@ -1515,6 +1663,26 @@ function hasBinaryNulByte(bytes: Uint8Array): boolean {
   return false
 }
 
+/** Decode file bytes as UTF-16 (when carrying a UTF-16 LE/BE BOM) or UTF-8, omitting genuine binary payloads. */
+function decodeTextBytes(bytes: Uint8Array): { readonly isBinary: boolean; readonly content: string } {
+  if (bytes.length === 0) return { isBinary: false, content: '' }
+  if (bytes.length >= 2 && bytes.length % 2 === 0) {
+    const b0 = bytes[0]
+    const b1 = bytes[1]
+    const isUtf32Le = bytes.length >= 4 && b0 === 0xff && b1 === 0xfe && bytes[2] === 0x00 && bytes[3] === 0x00
+    if (b0 === 0xff && b1 === 0xfe && !isUtf32Le) {
+      return { isBinary: false, content: new TextDecoder('utf-16le').decode(bytes) }
+    }
+    if (b0 === 0xfe && b1 === 0xff) {
+      return { isBinary: false, content: new TextDecoder('utf-16be').decode(bytes) }
+    }
+  }
+  if (hasBinaryNulByte(bytes)) {
+    return { isBinary: true, content: '' }
+  }
+  return { isBinary: false, content: Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('utf8') }
+}
+
 /**
  * Map a contents endpoint file payload into decoded text.
  * @throws GithubError GITHUB_FILE_TOO_LARGE when the API omits the content.
@@ -1548,14 +1716,15 @@ export function mapFileData(data: unknown, owner: string, repo: string, ref?: st
     return { path, htmlUrl, size, content: '' }
   }
   const bytes = Buffer.from(rawContent, 'base64')
-  if (hasBinaryNulByte(bytes)) {
+  const decoded = decodeTextBytes(bytes)
+  if (decoded.isBinary) {
     return { path, htmlUrl, size, content: '', isBinary: true }
   }
   return {
     path,
     htmlUrl,
     size,
-    content: bytes.toString('utf8'),
+    content: decoded.content,
   }
 }
 

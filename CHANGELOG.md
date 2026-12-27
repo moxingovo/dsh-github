@@ -4,6 +4,34 @@
 GitHub Release 正文。因此**顶部那一节的标题必须正好等于 `package.json` 的 version**
 (例如 `## 0.1.4`),并且这一节要自带完整叙述 —— 正文会一直取到下一个 `## ` 为止。
 
+## 0.3.2
+
+(2026-12-27) **安全加固（非回环明文 HTTP 凭据 Fail-Closed、`tokenFile` 展开 `~/` 与 4 KiB/单行校验、非 2xx 错误响应全链路 1 MiB 流式上限）、GHE `allowedUrlHosts` 配置贯通、UTF-16 BOM 解码、`#L` 行号锚点、同源 3xx 重命名提示与可选接入 DSH 原生 `ctx.skills` / `ctx.credentials`**。
+
+### 安全与边界修复
+
+- **非回环明文 HTTP + Token 改为 Fail-Closed 拒绝**：当已配置有效凭据且请求目标为非回环明文 `http://` 时，直接抛出结构化 `GITHUB_BAD_REQUEST` 并中止发包，杜绝静默降级为匿名请求；匿名访问 HTTP 反代与本地回环（`localhost` / `127.0.0.0/8` / `::1`）保持可用。
+- **`tokenFile` 加固与 `~/` 路径展开**：修复 `tokenFile` 填 `~/...` 无法展开导致静默匿名的问题；新增 `GITHUB_TOKEN_FILE_MAX_BYTES`（`4 KiB`）文件体积上限，并对所有凭据来源统一校验单行可见 ASCII（阻断多行/空格/非 ASCII 污染 HTTP Authorization 头）。
+- **JSON 路径非 2xx 错误响应 1 MiB 流式上限**：修复 `requestJsonWithHeaders` 对非 2xx 错误响应仍沿用 25 MiB 上限的漏洞，统一按 `GITHUB_ERROR_BODY_MAX_BYTES`（`1 MiB`）流式读取并在超限时立即取消底层流。
+- **全入口参数清洗补全**：补齐 `parseGetArgs` 中 `file`/`dir` 的 `normalizeGitRef` 校验；`normalizeRepoPath` / `normalizeReleaseTag` / `normalizeGitRef` 统一拦截 ASCII 控制字符与反斜杠。
+- **插件卸载即时清理 ETag 缓存**：`GithubApiProvider` 新增 `clearCache()`，在 `apply()` 中通过 `ctx.effect` 绑定卸载清理，防止热卸载后私仓响应滞留内存。
+
+### GHE 闭环、真实 API 边界与 DSH 原生集成
+
+- **新增可选配置 `allowedUrlHosts` 与 GHE origin 推导**：`Config` 暴露可选 `allowedUrlHosts: string[]` 并透传至 `github_get(url=...)` → `parseGithubUrl`；修复 `file()` 遇 403 `too_large` 回退 raw 流时硬编码 `https://github.com` 导致 GHE 丢 origin 的问题。
+- **可选接入 DSH 原生 `ctx.skills` 与 `ctx.credentials`（零强依赖）**：
+  - 当宿主挂载 `ctx.skills` 时，通过 `ctx.inject(['skills'], ...)` 以 `registerProvider`（`source: 'bundled'`、`rank: 600`）自动注册随包 `plugin-tool-github` 技能，不覆盖用户/项目级自定义技能；
+  - 当宿主挂载 `ctx.credentials` 时，优先通过 `ctx.credentials.resolve(tokenEnv)` 热解析凭据，再回退 `process.env[tokenEnv]`，保持“存储层优先于环境变量”语义。
+- **同源 HTTPS 3xx 提示、UTF-16 BOM 解码与 `#L` 锚点**：
+  - 3xx 重定向继续默认拒绝跟随，但对同源 HTTPS 301/302/307/308 在报错中安全提示目标 `pathname`（便于 Agent 识别改名/迁移仓库），跨源与降级目标严格屏蔽；
+  - `mapFileData` 与 raw 流回退识别并正确解码 UTF-16 LE/BE BOM 文本文件，不再误判为二进制；
+  - `parseGithubUrl` 支持解析 `blob` 链接的 `#L10` / `#L10-L25` 行号锚点并自动映射为 `startLine`/`endLine`。
+
+### 兼容性、CI 与测试
+
+- **收紧 `engines.dsh` 下界**：`engines.dsh` 收紧至 `>=0.1.6-0 <0.5.0-0`（同步 `peerDependencies` 与 `package-lock.json`），精简 `package.json` `description` 至 ≤220 字符防索引截断。
+- **CI 防漂移与契约测试**：`.github/workflows/ci.yml` 增加 `git diff --exit-code lib/` 校验；新增可选真实 API 契约脚本 `scripts/live-contract.mjs`（`npm run test:live`，6/6 通过）；离线单测扩充至 50 项，`npm run typecheck`、`npm run build`、`npm test` 全部通过；已在真实 **DeepSeek Harness `0.4.0-rc.1`** 桌面端完成 Standard 模式与 PTC 模式实机冒烟验证（搜索、目录树、发版、提交/单条提交、`#L` 行号锚点、连续复查及负面边界错误码均通过）。
+
 ## 0.3.1
 
 (2026-12-27) **适配 DeepSeek Harness `v0.4.0-rc.1`，并加固非回环明文 HTTP 凭据保护、流式响应字节上限、`parseGithubUrl` 主机白名单、`/contents` HTTP 403 `too_large` raw 回退与 `file()` ref 校验**。

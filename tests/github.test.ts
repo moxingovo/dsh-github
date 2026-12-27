@@ -1,6 +1,6 @@
 /** dsh-github plugin tests against the published @deepseek-ai peer deps. */
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import ToolRuntime, { defineTool } from '@deepseek-ai/dsh-tools'
@@ -8,7 +8,7 @@ import type { ToolDefinition, ToolRegistry } from '@deepseek-ai/dsh-tools'
 import { NativeToolRegistry } from '@deepseek-ai/dsh-tools/pipeline'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { GithubApiProvider, GITHUB_JSON_RESPONSE_MAX_BYTES, GITHUB_RAW_FILE_MAX_BYTES, buildApiUrl, isCredentialSafeUrl, mapCommitDetailData, mapCommitsData, mapCompareData, mapContentData, mapFileData, mapIssueCommentsData, mapIssueData, mapPrData, mapPrFilesData, mapPrReviewCommentsData, mapReleaseData, mapReleasesData, mapRepoData, mapSearchData, mapTreeData, normalizeGitRef, normalizeReleaseTag, normalizeRepoPath, parseGithubUrl } from '../src/provider.ts'
+import { GithubApiProvider, GITHUB_ERROR_BODY_MAX_BYTES, GITHUB_JSON_RESPONSE_MAX_BYTES, GITHUB_RAW_FILE_MAX_BYTES, GITHUB_TOKEN_FILE_MAX_BYTES, buildApiUrl, expandTildePath, inferWebOriginFromBaseUrl, isCredentialSafeUrl, mapCommitDetailData, mapCommitsData, mapCompareData, mapContentData, mapFileData, mapIssueCommentsData, mapIssueData, mapPrData, mapPrFilesData, mapPrReviewCommentsData, mapReleaseData, mapReleasesData, mapRepoData, mapSearchData, mapTreeData, normalizeGitRef, normalizeReleaseTag, normalizeRepoPath, parseGithubUrl } from '../src/provider.ts'
 import { GITHUB_ERROR_CODES, GithubError } from '../src/types.ts'
 import { formatCommitDetailOutput, formatCommitsOutput, formatCompareOutput, formatDirOutput, formatFileOutput, formatIssueCommentsOutput, formatIssueOutput, formatPrFilesOutput, formatPrOutput, formatPrReviewCommentsOutput, formatReleaseOutput, formatReleasesOutput, formatRepoOutput, formatSearchOutput, formatTreeOutput, githubFileOutput, parseGetArgs, parseSearchArgs, safeSlice } from '../src/tools.ts'
 import * as plugin from '../src/index.ts'
@@ -452,6 +452,7 @@ describe('v0.2.2 audit regressions', () => {
     expect(pkgBytes[0] === 0xef && pkgBytes[1] === 0xbb && pkgBytes[2] === 0xbf).toBe(false)
     const pkg = JSON.parse(pkgBytes.toString('utf8')) as {
       version: string
+      description: string
       files: string[]
       engines?: { dsh?: string; node?: string }
       peerDependencies?: Record<string, string>
@@ -471,7 +472,8 @@ describe('v0.2.2 audit regressions', () => {
     expect(firstSection).toBe(pkg.version)
     expect(lock.version).toBe(pkg.version)
     expect(lock.packages?.['']?.version).toBe(pkg.version)
-    expect(pkg.engines?.dsh).toContain('<0.5.0-0')
+    expect(pkg.description.length).toBeLessThanOrEqual(220)
+    expect(pkg.engines?.dsh).toBe('>=0.1.6-0 <0.5.0-0')
     expect(lock.packages?.['']?.engines?.dsh).toBe(pkg.engines?.dsh)
     expect(pkg.engines?.node).toBeDefined()
     for (const dep of ['@deepseek-ai/dsh-tools', '@deepseek-ai/dsh-system-prompt']) {
@@ -499,6 +501,14 @@ describe('v0.2.2 audit regressions', () => {
     expect(readmeZh).not.toContain('见技能里的 TLS 说明')
     expect(readmeEn).toContain('tokenFile')
     expect(readmeZh).toContain('tokenFile')
+    expect(readmeEn).toContain('allowedUrlHosts')
+    expect(readmeZh).toContain('allowedUrlHosts')
+    expect(readmeEn).toContain('ctx.skills')
+    expect(readmeZh).toContain('ctx.skills')
+    expect(readmeEn).toContain('ctx.credentials')
+    expect(readmeZh).toContain('ctx.credentials')
+    expect(readmeEn).not.toContain('cp -r node_modules/dsh-plugin-github/')
+    expect(readmeZh).not.toContain('cp -r node_modules/dsh-plugin-github/')
     expect(skill).toContain('pr_files')
     expect(skill).toContain('tree')
     expect(releaseDoc).not.toContain('C:\\Users\\')
@@ -514,6 +524,7 @@ describe('v0.2.2 audit regressions', () => {
     expect(Buffer.byteLength(skill, 'utf8')).toBeLessThan(1500)
     expect(releaseDoc).toContain('v' + pkg.version)
     expect(ciYml).toContain('node-version: 24')
+    expect(ciYml).toContain('git diff --exit-code lib/')
     expect(releaseYml).toContain('node-version: 24')
   })
 })
@@ -1217,22 +1228,32 @@ describe('v0.3.0 enhancements and regressions', () => {
 })
 
 describe('security hardening and rc.1 regressions', () => {
-  it('omits Authorization on non-loopback plain HTTP baseUrl while allowing HTTPS and loopback hosts', async () => {
+  it('fails closed when credentials target non-loopback plain HTTP while allowing HTTPS, loopback, and anonymous HTTP', async () => {
     expect(isCredentialSafeUrl(new URL('https://api.github.com/repos/o/r'))).toBe(true)
     expect(isCredentialSafeUrl(new URL('http://127.0.0.1:8080/repos/o/r'))).toBe(true)
     expect(isCredentialSafeUrl(new URL('http://localhost:8080/repos/o/r'))).toBe(true)
     expect(isCredentialSafeUrl(new URL('http://[::1]:8080/repos/o/r'))).toBe(true)
+    expect(isCredentialSafeUrl(new URL('http://0.0.0.0:8080/repos/o/r'))).toBe(false)
     expect(isCredentialSafeUrl(new URL('http://proxy.example.com/repos/o/r'))).toBe(false)
 
     const seenAuths: Array<string | undefined> = []
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async (_input, init) => {
+    const spy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_input, init) => {
       seenAuths.push((init?.headers as Record<string, string>)?.authorization)
       return jsonResponse({ full_name: 'o/r', html_url: 'https://github.com/o/r', default_branch: 'main' })
     })
 
-    await new GithubApiProvider({ baseUrl: 'http://proxy.example.com', token: 'ghp_secret' }).repo({ owner: 'o', repo: 'r' })
+    await expect(
+      new GithubApiProvider({ baseUrl: 'http://proxy.example.com', token: 'ghp_secret' }).repo({ owner: 'o', repo: 'r' }),
+    ).rejects.toMatchObject({
+      code: 'GITHUB_BAD_REQUEST',
+      message: expect.stringContaining('non-loopback plain HTTP'),
+    })
+    expect(spy).not.toHaveBeenCalled()
+
+    await new GithubApiProvider({ baseUrl: 'http://proxy.example.com' }).repo({ owner: 'o', repo: 'r' })
     await new GithubApiProvider({ baseUrl: 'http://127.0.0.1:18080', token: 'ghp_secret' }).repo({ owner: 'o', repo: 'r' })
-    expect(seenAuths).toEqual([undefined, 'Bearer ghp_secret'])
+    await new GithubApiProvider({ baseUrl: 'http://[::1]:18080', token: 'ghp_secret' }).repo({ owner: 'o', repo: 'r' })
+    expect(seenAuths).toEqual([undefined, 'Bearer ghp_secret', 'Bearer ghp_secret'])
   })
 
   it('enforces GITHUB_JSON_RESPONSE_MAX_BYTES streaming ceiling and cancels oversized response bodies', async () => {
@@ -1324,5 +1345,333 @@ describe('security hardening and rc.1 regressions', () => {
       code: 'GITHUB_BAD_REQUEST',
     })
     expect(fetchSpy).not.toHaveBeenCalled()
+  })
+})
+
+describe('v0.3.2 hardening, GHE config, and DSH native integrations', () => {
+  it('enforces 1 MiB streaming ceiling on non-2xx JSON error responses and cancels oversized streams', async () => {
+    let headerCancelled = false
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) { controller.enqueue(new Uint8Array(64)) },
+        cancel() { headerCancelled = true },
+      })
+      return new Response(stream, {
+        status: 500,
+        headers: { 'content-length': String(GITHUB_ERROR_BODY_MAX_BYTES + 1) },
+      })
+    })
+    await expect(new GithubApiProvider().repo({ owner: 'o', repo: 'r' })).rejects.toMatchObject({
+      code: 'GITHUB_BAD_RESPONSE',
+      statusCode: 500,
+    })
+    expect(headerCancelled).toBe(true)
+
+    vi.restoreAllMocks()
+    let chunkedCancelled = false
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+      let sent = 0
+      const chunk = new Uint8Array(512 * 1024)
+      const stream = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          sent += chunk.byteLength
+          controller.enqueue(chunk)
+          if (sent > GITHUB_ERROR_BODY_MAX_BYTES + chunk.byteLength) controller.close()
+        },
+        cancel() { chunkedCancelled = true },
+      })
+      return new Response(stream, { status: 502 })
+    })
+    await expect(new GithubApiProvider().repo({ owner: 'o', repo: 'r' })).rejects.toMatchObject({
+      code: 'GITHUB_BAD_RESPONSE',
+      statusCode: 502,
+    })
+    expect(chunkedCancelled).toBe(true)
+  })
+
+  it('expands ~/ in tokenFile, caps tokenFile at 4 KiB, and rejects multiline/non-ASCII tokens', async () => {
+    expect(expandTildePath('~')).toBe(homedir())
+    expect(expandTildePath('~/.dsh/github-token.txt')).toBe(join(homedir(), '.dsh/github-token.txt'))
+    expect(expandTildePath('~\\sub\\token.txt')).toBe(join(homedir(), 'sub\\token.txt'))
+    expect(expandTildePath('/abs/token.txt')).toBe('/abs/token.txt')
+
+    const dir = mkdtempSync(join(tmpdir(), 'dsh-gh-tok-guard-'))
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => jsonResponse({ full_name: 'o/r', html_url: 'https://github.com/o/r' }))
+    try {
+      const hugeFile = join(dir, 'huge.txt')
+      writeFileSync(hugeFile, 'a'.repeat(GITHUB_TOKEN_FILE_MAX_BYTES + 1))
+      await expect(new GithubApiProvider({ tokenFile: hugeFile }).repo({ owner: 'o', repo: 'r' })).rejects.toMatchObject({
+        code: 'GITHUB_BAD_REQUEST',
+        message: expect.stringContaining('4096 bytes'),
+      })
+
+      const multiLineFile = join(dir, 'multi.txt')
+      writeFileSync(multiLineFile, 'ghp_line1\nghp_line2\n')
+      await expect(new GithubApiProvider({ tokenFile: multiLineFile }).repo({ owner: 'o', repo: 'r' })).rejects.toMatchObject({
+        code: 'GITHUB_BAD_REQUEST',
+        message: expect.stringContaining('single-line printable ASCII'),
+      })
+
+      await expect(new GithubApiProvider({ token: 'ghp_bad token' }).repo({ owner: 'o', repo: 'r' })).rejects.toMatchObject({
+        code: 'GITHUB_BAD_REQUEST',
+      })
+      await expect(new GithubApiProvider({ token: 'ghp_中文' }).repo({ owner: 'o', repo: 'r' })).rejects.toMatchObject({
+        code: 'GITHUB_BAD_REQUEST',
+      })
+      expect(fetchSpy).not.toHaveBeenCalled()
+
+      const blankFile = join(dir, 'blank.txt')
+      writeFileSync(blankFile, '   \r\n  ')
+      const repo = await new GithubApiProvider({ tokenFile: blankFile }).repo({ owner: 'o', repo: 'r' })
+      expect(repo.fullName).toBe('o/r')
+      expect(fetchSpy).toHaveBeenCalledTimes(1)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('surfaces same-origin HTTPS redirect path hints while withholding cross-origin or HTTP downgrade targets', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementationOnce(async () => new Response('moved', {
+      status: 301,
+      headers: { location: 'https://api.github.com/repos/new-org/new-repo?secret=1' },
+    }))
+    await expect(new GithubApiProvider().repo({ owner: 'old-org', repo: 'old-repo' })).rejects.toMatchObject({
+      code: 'GITHUB_REDIRECT_REFUSED',
+      statusCode: 301,
+      message: expect.stringContaining('same-origin target: /repos/new-org/new-repo'),
+    })
+
+    vi.spyOn(globalThis, 'fetch').mockImplementationOnce(async () => new Response('moved', {
+      status: 302,
+      headers: { location: 'https://evil.example/steal?tok=1' },
+    }))
+    const crossErr: unknown = await new GithubApiProvider().repo({ owner: 'o', repo: 'r' }).catch((e: unknown) => e)
+    expect(crossErr).toBeInstanceOf(GithubError)
+    if (crossErr instanceof GithubError) {
+      expect(crossErr.code).toBe('GITHUB_REDIRECT_REFUSED')
+      expect(crossErr.message).not.toContain('evil.example')
+      expect(crossErr.message).not.toContain('steal')
+    }
+
+    vi.spyOn(globalThis, 'fetch').mockImplementationOnce(async () => new Response('moved', {
+      status: 307,
+      headers: { location: 'http://api.github.com/repos/downgrade/repo' },
+    }))
+    const downgradeErr: unknown = await new GithubApiProvider().repo({ owner: 'o', repo: 'r' }).catch((e: unknown) => e)
+    expect(downgradeErr).toBeInstanceOf(GithubError)
+    if (downgradeErr instanceof GithubError) {
+      expect(downgradeErr.code).toBe('GITHUB_REDIRECT_REFUSED')
+      expect(downgradeErr.message).not.toContain('downgrade')
+    }
+  })
+
+  it('decodes UTF-16 LE/BE BOM text files via base64 and raw fallback while keeping genuine binaries omitted', async () => {
+    const sample = 'Hello UTF-16 世界'
+    const leBody = Buffer.from(sample, 'utf16le')
+    const leWithBom = Buffer.concat([Buffer.from([0xff, 0xfe]), leBody])
+    const beBody = Buffer.from(leBody)
+    beBody.swap16()
+    const beWithBom = Buffer.concat([Buffer.from([0xfe, 0xff]), beBody])
+
+    const decodedLe = mapFileData({ path: 'win.rc', size: leWithBom.length, content: leWithBom.toString('base64') }, 'o', 'r')
+    expect(decodedLe.isBinary).toBeUndefined()
+    expect(decodedLe.content).toBe(sample)
+
+    const decodedBe = mapFileData({ path: 'be.sql', size: beWithBom.length, content: beWithBom.toString('base64') }, 'o', 'r')
+    expect(decodedBe.isBinary).toBeUndefined()
+    expect(decodedBe.content).toBe(sample)
+
+    const utf32Le = Buffer.from([0xff, 0xfe, 0x00, 0x00, 0x41, 0x00, 0x00, 0x00])
+    expect(mapFileData({ path: 'bin32.dat', size: utf32Le.length, content: utf32Le.toString('base64') }, 'o', 'r').isBinary).toBe(true)
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (_input, init) => {
+      const accept = ((init?.headers as Record<string, string>)?.accept) ?? ''
+      if (accept === 'application/vnd.github.raw+json') {
+        return new Response(leWithBom, { status: 200 })
+      }
+      return jsonResponse({ message: 'too large', errors: [{ code: 'too_large' }] }, { status: 403 })
+    })
+    const rawRes = await new GithubApiProvider().file({ owner: 'o', repo: 'r', path: 'large.reg' })
+    expect(rawRes.entryType).toBe('file')
+    if (rawRes.entryType === 'file') {
+      expect(rawRes.isBinary).toBeUndefined()
+      expect(rawRes.content).toBe(sample)
+    }
+  })
+
+  it('parses #L line anchors on blob URLs and validates ref/control chars across file, dir, tag, and path', () => {
+    expect(parseGithubUrl('https://github.com/o/r/blob/main/src/a.ts#L10-L25')).toEqual({
+      kind: 'file', owner: 'o', repo: 'r', ref: 'main', path: 'src/a.ts', startLine: 10, endLine: 25,
+    })
+    expect(parseGithubUrl('https://github.com/o/r/blob/main/src/a.ts#L42')).toEqual({
+      kind: 'file', owner: 'o', repo: 'r', ref: 'main', path: 'src/a.ts', startLine: 42, endLine: 42,
+    })
+    expect(() => parseGithubUrl('https://github.com/o/r/blob/main/src/a.ts#L25-L10')).toThrow(GithubError)
+
+    expect(parseGetArgs({ url: 'https://github.com/o/r/blob/main/src/a.ts#L10-L25' })).toEqual({
+      kind: 'file', owner: 'o', repo: 'r', ref: 'main', path: 'src/a.ts', startLine: 10, endLine: 25,
+    })
+    expect(parseGetArgs({ url: 'https://github.com/o/r/blob/main/src/a.ts#L10-L25', startLine: 30 })).toEqual({
+      kind: 'file', owner: 'o', repo: 'r', ref: 'main', path: 'src/a.ts', startLine: 30,
+    })
+
+    expect(() => parseGetArgs({ kind: 'file', owner: 'o', repo: 'r', path: 'a.ts', ref: '../bad' })).toThrow(GithubError)
+    expect(() => parseGetArgs({ kind: 'dir', owner: 'o', repo: 'r', path: 'src', ref: 'main\x00evil' })).toThrow(GithubError)
+    expect(() => normalizeRepoPath('src\\evil.ts')).toThrow(GithubError)
+    expect(() => normalizeRepoPath('src/a\x00b.ts')).toThrow(GithubError)
+    expect(() => normalizeReleaseTag('v1.0.0\x00bad')).toThrow(GithubError)
+    expect(() => normalizeGitRef('main\x07bell', 'ref')).toThrow(GithubError)
+  })
+
+  it('threads Config.allowedUrlHosts end-to-end and preserves GHE origin on 403 too_large raw fallback', async () => {
+    expect(inferWebOriginFromBaseUrl('https://api.github.com')).toBe('https://github.com')
+    expect(inferWebOriginFromBaseUrl('https://gh-proxy.com/https://api.github.com')).toBe('https://github.com')
+    expect(inferWebOriginFromBaseUrl('https://ghe.corp.example/api/v3')).toBe('https://ghe.corp.example')
+    expect(inferWebOriginFromBaseUrl('https://api.ghe.corp.example')).toBe('https://ghe.corp.example')
+
+    const ctx = await createTestContext()
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (_input, init) => {
+      const accept = ((init?.headers as Record<string, string>)?.accept) ?? ''
+      if (accept === 'application/vnd.github.raw+json') {
+        return new Response('line1\nline2\nline3\nline4', { status: 200 })
+      }
+      return jsonResponse({ message: 'too large', errors: [{ code: 'too_large' }] }, { status: 403 })
+    })
+    await (ctx.plugin(plugin, {
+      baseUrl: 'https://ghe.corp.example/api/v3',
+      allowedUrlHosts: ['ghe.corp.example'],
+    })).await()
+
+    const batch = await ctx.tools.execute({
+      signal: new AbortController().signal,
+      calls: [
+        { type: 'tool-call', id: 'c-ghe-ok' as never, name: 'github_get', arguments: JSON.stringify({ url: 'https://ghe.corp.example/o/r/blob/main/big.txt#L2-L3' }) },
+        { type: 'tool-call', id: 'c-ghe-deny' as never, name: 'github_get', arguments: JSON.stringify({ url: 'https://other.corp.example/o/r' }) },
+      ],
+    })
+    expect(batch.results[0]?.result.isError).toBe(false)
+    if (batch.results[0] !== undefined && !batch.results[0].result.isError && batch.results[0].result.content[0]?.type === 'text') {
+      const text = batch.results[0].result.content[0].text
+      expect(text).toContain('https://ghe.corp.example/o/r/blob/main/big.txt')
+      expect(text).toContain('L2: line2\nL3: line3')
+    }
+    expect(batch.results[1]?.result.isError).toBe(true)
+    if (batch.results[1] !== undefined && batch.results[1].result.isError) {
+      expect(batch.results[1].result.error.info?.code).toBe('GITHUB_BAD_REQUEST')
+    }
+  })
+
+  it('registers bundled plugin-tool-github skill on optional ctx.skills at rank 600 (including late mount and dispose)', async () => {
+    const ctx = await createTestContext()
+    const fork = ctx.plugin(plugin, {})
+    await fork.await()
+
+    let registeredProvider: {
+      name: string
+      list: (opts: { signal?: AbortSignal }) => Promise<{ candidates: Array<Record<string, unknown>>; complete: boolean }>
+      get: (candidate: Record<string, unknown>, opts: { signal?: AbortSignal }) => Promise<Record<string, unknown> | undefined>
+    } | undefined
+    let disposed = false
+
+    ctx.provide('skills' as never)
+    ctx.set('skills' as never, {
+      registerProvider: (factory: (control: { invalidate: () => void }) => typeof registeredProvider) => {
+        registeredProvider = factory({ invalidate: () => {} })
+        return () => { disposed = true }
+      },
+    } as never)
+
+    await new Promise(resolve => setTimeout(resolve, 20))
+    expect(registeredProvider).toBeDefined()
+    expect(registeredProvider?.name).toBe('dsh-plugin-github')
+
+    const listed = await registeredProvider!.list({})
+    expect(listed.complete).toBe(true)
+    expect(listed.candidates).toHaveLength(1)
+    expect(listed.candidates[0]).toMatchObject({
+      name: 'plugin-tool-github',
+      provider: 'dsh-plugin-github',
+      source: 'bundled',
+      rank: 600,
+    })
+
+    const loaded = await registeredProvider!.get(listed.candidates[0]!, {})
+    expect(loaded).toBeDefined()
+    expect(String(loaded?.content)).toContain('github_search')
+    expect(String(loaded?.content)).toContain('api.github.com')
+
+    await fork.dispose()
+    expect(disposed).toBe(true)
+  })
+
+  it('resolves tokens from optional ctx.credentials ahead of process.env and clears ETag cache on plugin dispose', async () => {
+    const envKey = 'DSH_GITHUB_TEST_CREDS_PRIORITY'
+    process.env[envKey] = 'ghp_from_env_old'
+    try {
+      const ctx = await createTestContext()
+      let storedValue: string | undefined = 'ghp_from_credentials_store'
+      ctx.provide('credentials' as never)
+      ctx.set('credentials' as never, {
+        resolve: async (ref: string) => (ref === envKey && storedValue !== undefined ? { value: storedValue, source: 'file' } : undefined),
+      } as never)
+
+      const seenAuths: Array<string | undefined> = []
+      const seenIfNoneMatch: Array<string | undefined> = []
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async (_input, init) => {
+        const headers = init?.headers as Record<string, string>
+        seenAuths.push(headers.authorization)
+        seenIfNoneMatch.push(headers['if-none-match'])
+        return jsonResponse({ full_name: 'o/r', html_url: 'https://github.com/o/r' }, { headers: { etag: '"e-dispose"' } })
+      })
+
+      const fork = ctx.plugin(plugin, { tokenEnv: envKey })
+      await fork.await()
+
+      await ctx.tools.execute({
+        signal: new AbortController().signal,
+        calls: [{ type: 'tool-call', id: 'c1' as never, name: 'github_get', arguments: JSON.stringify({ kind: 'repo', owner: 'o', repo: 'r' }) }],
+      })
+      storedValue = undefined
+      await ctx.tools.execute({
+        signal: new AbortController().signal,
+        calls: [{ type: 'tool-call', id: 'c2' as never, name: 'github_get', arguments: JSON.stringify({ kind: 'repo', owner: 'o', repo: 'r' }) }],
+      })
+      expect(seenAuths).toEqual(['Bearer ghp_from_credentials_store', 'Bearer ghp_from_env_old'])
+      expect(seenIfNoneMatch).toEqual([undefined, undefined])
+
+      await fork.dispose()
+      const fork2 = ctx.plugin(plugin, { tokenEnv: envKey })
+      await fork2.await()
+      await ctx.tools.execute({
+        signal: new AbortController().signal,
+        calls: [{ type: 'tool-call', id: 'c3' as never, name: 'github_get', arguments: JSON.stringify({ kind: 'repo', owner: 'o', repo: 'r' }) }],
+      })
+      expect(seenIfNoneMatch[2]).toBeUndefined()
+      await fork2.dispose()
+    } finally {
+      delete process.env[envKey]
+    }
+  })
+
+  it('rejects non-loopback plain HTTP with credentials on raw streaming fallback while allowing anonymous HTTP raw fallback', async () => {
+    let calls = 0
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (_input, init) => {
+      calls++
+      const accept = ((init?.headers as Record<string, string>)?.accept) ?? ''
+      if (accept === 'application/vnd.github.raw+json') {
+        return new Response('raw-ok', { status: 200 })
+      }
+      return jsonResponse({ type: 'file', path: 'big.txt', size: 1_500_000, encoding: 'none', content: '' })
+    })
+
+    const anonRes = await new GithubApiProvider({ baseUrl: 'http://proxy.example.com' }).file({ owner: 'o', repo: 'r', path: 'big.txt' })
+    expect(anonRes.entryType).toBe('file')
+    if (anonRes.entryType === 'file') expect(anonRes.content).toBe('raw-ok')
+    expect(calls).toBe(2)
+
+    await expect(
+      new GithubApiProvider({ baseUrl: 'http://proxy.example.com', token: 'ghp_secret' }).file({ owner: 'o', repo: 'r', path: 'big.txt' }),
+    ).rejects.toMatchObject({ code: 'GITHUB_BAD_REQUEST' })
+    expect(calls).toBe(2)
   })
 })

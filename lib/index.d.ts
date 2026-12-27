@@ -6,7 +6,7 @@
  */
 import type { Context } from '@deepseek-ai/cordis';
 import z from '@deepseek-ai/schemastery';
-export { GithubApiProvider, GITHUB_DEFAULT_ALLOWED_URL_HOSTS, GITHUB_DEFAULT_BASE_URL, GITHUB_DEFAULT_REQUEST_TIMEOUT_MS, GITHUB_DEFAULT_USER_AGENT, GITHUB_ETAG_CACHE_MAX_BYTES, GITHUB_ETAG_CACHE_MAX_ENTRIES, GITHUB_JSON_RESPONSE_MAX_BYTES, GITHUB_PROVIDER_ID, GITHUB_RAW_FILE_MAX_BYTES, GITHUB_SEARCH_MAX_PER_PAGE, GITHUB_SEARCH_RESULT_CAP, assertSafeRepoSegment, buildApiUrl, isCredentialSafeUrl, isLoopbackHostname, mapCommitDetailData, mapCommitsData, mapCompareData, mapContentData, mapDiffFiles, mapFileData, mapIssueCommentsData, mapIssueData, mapPrData, mapPrFilesData, mapPrReviewCommentsData, mapReleaseData, mapReleasesData, mapRepoData, mapSearchData, mapTreeData, normalizeGitRef, normalizeReleaseTag, normalizeRepoPath, parseGithubUrl, patchSkipReason } from './provider.ts';
+export { GithubApiProvider, GITHUB_DEFAULT_ALLOWED_URL_HOSTS, GITHUB_DEFAULT_BASE_URL, GITHUB_DEFAULT_REQUEST_TIMEOUT_MS, GITHUB_DEFAULT_USER_AGENT, GITHUB_ERROR_BODY_MAX_BYTES, GITHUB_ETAG_CACHE_MAX_BYTES, GITHUB_ETAG_CACHE_MAX_ENTRIES, GITHUB_JSON_RESPONSE_MAX_BYTES, GITHUB_PROVIDER_ID, GITHUB_RAW_FILE_MAX_BYTES, GITHUB_SEARCH_MAX_PER_PAGE, GITHUB_SEARCH_RESULT_CAP, GITHUB_TOKEN_FILE_MAX_BYTES, assertSafeRepoSegment, buildApiUrl, expandTildePath, inferWebOriginFromBaseUrl, isCredentialSafeUrl, isLoopbackHostname, mapCommitDetailData, mapCommitsData, mapCompareData, mapContentData, mapDiffFiles, mapFileData, mapIssueCommentsData, mapIssueData, mapPrData, mapPrFilesData, mapPrReviewCommentsData, mapReleaseData, mapReleasesData, mapRepoData, mapSearchData, mapTreeData, normalizeGitRef, normalizeReleaseTag, normalizeRepoPath, parseGithubUrl, patchSkipReason } from './provider.ts';
 export type { GithubApiProviderOptions, ParseGithubUrlOptions, ParsedGithubUrl } from './provider.ts';
 export { GITHUB_ERROR_CODES, GithubError } from './types.ts';
 export type { GithubCommitDetail, GithubCommitSummary, GithubCommitsResult, GithubCompareResult, GithubContentResult, GithubDiffFile, GithubDirEntry, GithubDirResult, GithubErrorCode, GithubFileResult, GithubIssueComment, GithubIssueCommentsResult, GithubIssueDetail, GithubPrDetail, GithubPrFilesResult, GithubPrReviewComment, GithubPrReviewCommentsResult, GithubProviderLike, GithubReleaseAsset, GithubReleaseDetail, GithubReleasesResult, GithubRepoDetail, GithubSearchItem, GithubSearchKind, GithubSearchOrder, GithubSearchRequest, GithubSearchResult, GithubTreeEntry, GithubTreeResult, } from './types.ts';
@@ -24,14 +24,16 @@ export declare const DEFAULT_TOKEN_ENV = "GITHUB_TOKEN";
 export interface Config {
     /** API base URL override; defaults to api.github.com. */
     baseUrl?: string;
-    /** Literal Bearer token; prefer tokenFile or tokenEnv so no secret enters config files. */
+    /** Optional GitHub Enterprise hostnames allowed by github_get(url=...) in addition to github.com. */
+    allowedUrlHosts?: string[];
+    /** Literal Bearer token; prefer ctx.credentials, tokenFile, or tokenEnv so no secret enters config files. */
     token?: string;
     /**
-     * File holding a read-only GitHub token. Re-read asynchronously on every
-     * request, so rotating the token needs no restart; unreadable files fall through.
+     * File holding a read-only GitHub token (supports leading `~/`, max 4 KiB).
+     * Re-read asynchronously on every request; unreadable files fall through.
      */
     tokenFile?: string;
-    /** Environment variable naming the token; defaults to GITHUB_TOKEN. */
+    /** Credential reference / environment variable naming the token; defaults to GITHUB_TOKEN. */
     tokenEnv?: string;
     /** User-Agent header. */
     userAgent?: string;

@@ -4,11 +4,14 @@
     - id: github
       name: 'dsh-plugin-github'
       config:
-        # 可选：自定义 GitHub API 基地址（支持 GitHub Enterprise 或带路径前缀反代）
+        # 可选：自定义 GitHub API 基地址（支持 GitHub Enterprise 或带路径前缀反代；携带凭据时仅允许 HTTPS 或本地回环地址）
         # baseUrl: https://api.github.com
-        # 可选：存放 GitHub 只读 fine-grained token 的文件路径（每次请求热读取，优先于 tokenEnv）
+        # 可选：允许 github_get(url=...) 解析的额外 GitHub Enterprise 网页域名白名单
+        # allowedUrlHosts:
+        #   - ghe.example.com
+        # 可选：存放 GitHub 只读 fine-grained token 的文件路径（支持 ~/，上限 4 KiB，每次请求热读取，优先于 ctx.credentials 与 tokenEnv）
         # tokenFile: ~/.dsh/github-token.txt
-        # 可选：GitHub 只读 fine-grained token 的环境变量名（每次请求动态读取）；留空则匿名（60 次/小时）
+        # 可选：凭据引用 / 环境变量名（优先读取 DSH ctx.credentials，其次动态读取环境变量；留空则匿名 60 次/小时）
         tokenEnv: GITHUB_TOKEN
         # 单请求超时（毫秒）
         requestTimeoutMs: 30000
