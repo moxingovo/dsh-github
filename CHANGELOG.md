@@ -4,6 +4,25 @@
 GitHub Release 正文。因此**顶部那一节的标题必须正好等于 `package.json` 的 version**
 (例如 `## 0.1.4`),并且这一节要自带完整叙述 —— 正文会一直取到下一个 `## ` 为止。
 
+## 0.3.1
+
+(2026-12-27) **适配 DeepSeek Harness `v0.4.0-rc.1`，并加固非回环明文 HTTP 凭据保护、流式响应字节上限、`parseGithubUrl` 主机白名单、`/contents` HTTP 403 `too_large` raw 回退与 `file()` ref 校验**。
+
+### DeepSeek Harness `v0.4.0-rc.1` 兼容升级
+
+- **升级开发依赖与锁文件**：`devDependencies` 与 `package-lock.json` 升级至 `@deepseek-ai/dsh-{tools,system-prompt}@0.4.0-rc.1`、`@deepseek-ai/cordis@~4.3.0` 与 `@deepseek-ai/schemastery@~3.21.0`；`engines.dsh`（`>=0.1.0-0 <0.5.0-0`）与 `peerDependencies` 均完整覆盖 `0.4.0-rc.1`，运行期零破坏性变更。
+
+### 安全与稳定性加固
+
+- **HTTPS 凭据约束**：新增并导出 `isCredentialSafeUrl` / `isLoopbackHostname`，仅对 HTTPS 或本地回环地址（`localhost` / `127.0.0.0/8` / `::1`）附带 `Authorization` 头，杜绝非回环明文 HTTP `baseUrl` 外泄 Token。
+- **全链路流式响应体硬字节上限**：新增并导出 `GITHUB_JSON_RESPONSE_MAX_BYTES`（`25 MiB`），同时对错误响应体实施 `1 MiB` 流式上限保护，先校 `Content-Length` 再流式累加，超限时立即取消底层流防 OOM。
+- **`parseGithubUrl` 默认主机白名单**：新增并导出 `GITHUB_DEFAULT_ALLOWED_URL_HOSTS` 与 `ParseGithubUrlOptions`，默认仅允许 `github.com` / `www.github.com`，支持通过 `options.allowedHosts` 显式放行 GitHub Enterprise 主机。
+- **`/contents` HTTP 403 `too_large` 回退与 `ref` 校验**：当 `/contents` 对大文件直接返回 HTTP 403 `too_large` 时自动回退 `application/vnd.github.raw+json` 流式读取（保留 `5 MiB` 上限与二进制 NUL 探测）；`file()` 入口对 `ref` 强制执行 `normalizeGitRef` 校验阻断非法穿越。
+
+### 工程、文档与测试
+
+- 更新双语 README 与 `RELEASE.md`；离线单测扩充至 41 项（新增 HTTPS 凭据保护、25 MiB 流式响应上限与取消流、`parseGithubUrl` 主机白名单与 GHE `allowedHosts`、HTTP 403 `too_large` raw 回退及 `file()` 非法 `ref` 阻断回归用例），`npm run typecheck`、`npm run build`、`npm test`、`npm audit`（0 漏洞）全部通过。
+
 ## 0.3.0
 
 (2026-12-25) **全面补齐 PR 审查、提交历史、版本对比与递归目录树能力，新增 `file` 行号截取与 >1MB raw 流式回退、有界 `ETag` 304 省配额缓存、`tokenFile` 热读取及 403 主限流精确归类**。

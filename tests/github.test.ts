@@ -8,7 +8,7 @@ import type { ToolDefinition, ToolRegistry } from '@deepseek-ai/dsh-tools'
 import { NativeToolRegistry } from '@deepseek-ai/dsh-tools/pipeline'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { GithubApiProvider, buildApiUrl, mapCommitDetailData, mapCommitsData, mapCompareData, mapContentData, mapFileData, mapIssueCommentsData, mapIssueData, mapPrData, mapPrFilesData, mapPrReviewCommentsData, mapReleaseData, mapReleasesData, mapRepoData, mapSearchData, mapTreeData, normalizeGitRef, normalizeReleaseTag, normalizeRepoPath, parseGithubUrl } from '../src/provider.ts'
+import { GithubApiProvider, GITHUB_JSON_RESPONSE_MAX_BYTES, GITHUB_RAW_FILE_MAX_BYTES, buildApiUrl, isCredentialSafeUrl, mapCommitDetailData, mapCommitsData, mapCompareData, mapContentData, mapFileData, mapIssueCommentsData, mapIssueData, mapPrData, mapPrFilesData, mapPrReviewCommentsData, mapReleaseData, mapReleasesData, mapRepoData, mapSearchData, mapTreeData, normalizeGitRef, normalizeReleaseTag, normalizeRepoPath, parseGithubUrl } from '../src/provider.ts'
 import { GITHUB_ERROR_CODES, GithubError } from '../src/types.ts'
 import { formatCommitDetailOutput, formatCommitsOutput, formatCompareOutput, formatDirOutput, formatFileOutput, formatIssueCommentsOutput, formatIssueOutput, formatPrFilesOutput, formatPrOutput, formatPrReviewCommentsOutput, formatReleaseOutput, formatReleasesOutput, formatRepoOutput, formatSearchOutput, formatTreeOutput, githubFileOutput, parseGetArgs, parseSearchArgs, safeSlice } from '../src/tools.ts'
 import * as plugin from '../src/index.ts'
@@ -483,6 +483,8 @@ describe('v0.2.2 audit regressions', () => {
     expect(pkg.peerDependencies?.['@deepseek-ai/schemastery']).toContain('>=3.20.2-alpha.0')
     expect(lock.packages?.['']?.peerDependencies?.['@deepseek-ai/cordis']).toBe(pkg.peerDependencies?.['@deepseek-ai/cordis'])
     expect(lock.packages?.['']?.peerDependencies?.['@deepseek-ai/schemastery']).toBe(pkg.peerDependencies?.['@deepseek-ai/schemastery'])
+    expect(readmeEn).toContain('0.4.0-rc.1')
+    expect(readmeZh).toContain('0.4.0-rc.1')
     expect(readmeEn).toContain('Chat mode')
     expect(readmeZh).toContain('聊天模式')
     expect(readmeEn).toContain(pkg.version)
@@ -566,9 +568,23 @@ describe('v0.2.5 audit regressions', () => {
     vi.spyOn(globalThis, 'fetch').mockImplementation(async () => ({
       status: 200,
       headers: new Headers(),
-      body: { cancel: () => Promise.reject(new Error('cancel failed')) },
+      body: null,
       text: () => Promise.reject(Object.assign(new Error('stream dropped'), { code: 'ECONNRESET' })),
     }) as unknown as Response)
+    await expect(new GithubApiProvider().repo({ owner: 'a', repo: 'b' })).rejects.toMatchObject({
+      code: 'GITHUB_REQUEST_FAILED',
+      message: expect.stringContaining('[ECONNRESET]'),
+    })
+
+    vi.restoreAllMocks()
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+      const broken = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          controller.error(Object.assign(new Error('stream dropped'), { code: 'ECONNRESET' }))
+        },
+      })
+      return new Response(broken, { status: 200 })
+    })
     await expect(new GithubApiProvider().repo({ owner: 'a', repo: 'b' })).rejects.toMatchObject({
       code: 'GITHUB_REQUEST_FAILED',
       message: expect.stringContaining('[ECONNRESET]'),
@@ -586,14 +602,15 @@ describe('v0.2.5 audit regressions', () => {
 
     vi.restoreAllMocks()
     const ac = new AbortController()
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => ({
-      status: 200,
-      headers: new Headers(),
-      text: () => {
-        ac.abort(new DOMException('aborted mid-body', 'AbortError'))
-        return Promise.reject(ac.signal.reason)
-      },
-    }) as unknown as Response)
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+      const stream = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          ac.abort(new DOMException('aborted mid-body', 'AbortError'))
+          controller.error(ac.signal.reason)
+        },
+      })
+      return new Response(stream, { status: 200 })
+    })
     await expect(new GithubApiProvider().repo({ owner: 'a', repo: 'b' }, ac.signal)).rejects.toMatchObject({ name: 'AbortError' })
   })
 
@@ -1196,5 +1213,116 @@ describe('v0.3.0 enhancements and regressions', () => {
     expect(formatCommitDetailOutput(mapCommitDetailData({ sha: 'abc1234', commit: { message: 'init' }, files: [] }))).toContain('Commit abc1234')
     expect(formatCompareOutput(mapCompareData({ status: 'identical', commits: [], files: [] }, 'o', 'r', 'a', 'b'))).toContain('Compare o/r: a...b')
     expect(formatTreeOutput(mapTreeData({ sha: 's', tree: [] }, 'o', 'r', 'main'))).toContain('(Empty tree)')
+  })
+})
+
+describe('security hardening and rc.1 regressions', () => {
+  it('omits Authorization on non-loopback plain HTTP baseUrl while allowing HTTPS and loopback hosts', async () => {
+    expect(isCredentialSafeUrl(new URL('https://api.github.com/repos/o/r'))).toBe(true)
+    expect(isCredentialSafeUrl(new URL('http://127.0.0.1:8080/repos/o/r'))).toBe(true)
+    expect(isCredentialSafeUrl(new URL('http://localhost:8080/repos/o/r'))).toBe(true)
+    expect(isCredentialSafeUrl(new URL('http://[::1]:8080/repos/o/r'))).toBe(true)
+    expect(isCredentialSafeUrl(new URL('http://proxy.example.com/repos/o/r'))).toBe(false)
+
+    const seenAuths: Array<string | undefined> = []
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (_input, init) => {
+      seenAuths.push((init?.headers as Record<string, string>)?.authorization)
+      return jsonResponse({ full_name: 'o/r', html_url: 'https://github.com/o/r', default_branch: 'main' })
+    })
+
+    await new GithubApiProvider({ baseUrl: 'http://proxy.example.com', token: 'ghp_secret' }).repo({ owner: 'o', repo: 'r' })
+    await new GithubApiProvider({ baseUrl: 'http://127.0.0.1:18080', token: 'ghp_secret' }).repo({ owner: 'o', repo: 'r' })
+    expect(seenAuths).toEqual([undefined, 'Bearer ghp_secret'])
+  })
+
+  it('enforces GITHUB_JSON_RESPONSE_MAX_BYTES streaming ceiling and cancels oversized response bodies', async () => {
+    let headerOversizeCancelled = false
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new Uint8Array(64))
+        },
+        cancel() {
+          headerOversizeCancelled = true
+        },
+      })
+      return new Response(stream, {
+        status: 200,
+        headers: { 'content-length': String(GITHUB_JSON_RESPONSE_MAX_BYTES + 1) },
+      })
+    })
+    await expect(new GithubApiProvider().repo({ owner: 'o', repo: 'r' })).rejects.toMatchObject({ code: 'GITHUB_BAD_RESPONSE' })
+    expect(headerOversizeCancelled).toBe(true)
+
+    vi.restoreAllMocks()
+    let streamOversizeCancelled = false
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+      let sent = 0
+      const chunk = new Uint8Array(5 * 1024 * 1024)
+      const stream = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          sent += chunk.byteLength
+          controller.enqueue(chunk)
+          if (sent > GITHUB_JSON_RESPONSE_MAX_BYTES + chunk.byteLength) controller.close()
+        },
+        cancel() {
+          streamOversizeCancelled = true
+        },
+      })
+      return new Response(stream, { status: 200 })
+    })
+    await expect(new GithubApiProvider().repo({ owner: 'o', repo: 'r' })).rejects.toMatchObject({ code: 'GITHUB_BAD_RESPONSE' })
+    expect(streamOversizeCancelled).toBe(true)
+  })
+
+  it('restricts parseGithubUrl to github.com by default and supports explicit GHE allowedHosts', () => {
+    expect(parseGithubUrl('https://www.github.com/o/r/pull/42')).toEqual({
+      kind: 'pr', owner: 'o', repo: 'r', number: 42,
+    })
+    expect(() => parseGithubUrl('https://evil.example.com/o/r')).toThrow(GithubError)
+    expect(() => parseGithubUrl('https://github.enterprise.local/o/r/blob/main/a.ts')).toThrow(GithubError)
+    expect(parseGithubUrl('https://github.enterprise.local/o/r/blob/main/a.ts', {
+      allowedHosts: ['GitHub.Enterprise.Local'],
+    })).toEqual({
+      kind: 'file', owner: 'o', repo: 'r', ref: 'main', path: 'a.ts',
+    })
+  })
+
+  it('falls back to raw streaming on HTTP 403 too_large from /contents and rejects invalid ref in file()', async () => {
+    const seenAccepts: string[] = []
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (_input, init) => {
+      const accept = ((init?.headers as Record<string, string>)?.accept) ?? ''
+      seenAccepts.push(accept)
+      if (accept === 'application/vnd.github.raw+json') {
+        return new Response('large-body-line-1\nlarge-body-line-2', { status: 200 })
+      }
+      return jsonResponse({
+        message: 'This API returns blobs up to 1 MB in size. The requested blob is too large to fetch via the API.',
+        errors: [{ resource: 'Blob', field: 'data', code: 'too_large' }],
+      }, { status: 403 })
+    })
+    const res = await new GithubApiProvider().file({ owner: 'o', repo: 'r', path: 'docs/huge.md', ref: 'main' })
+    expect(res.entryType).toBe('file')
+    if (res.entryType === 'file') expect(res.content).toBe('large-body-line-1\nlarge-body-line-2')
+    expect(seenAccepts).toEqual(['application/vnd.github+json', 'application/vnd.github.raw+json'])
+
+    vi.restoreAllMocks()
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (_input, init) => {
+      const accept = ((init?.headers as Record<string, string>)?.accept) ?? ''
+      if (accept === 'application/vnd.github.raw+json') {
+        return new Response('x', { status: 200, headers: { 'content-length': String(GITHUB_RAW_FILE_MAX_BYTES + 1) } })
+      }
+      return jsonResponse({ message: 'too large', errors: [{ code: 'too_large' }] }, { status: 403 })
+    })
+    await expect(new GithubApiProvider().file({ owner: 'o', repo: 'r', path: 'docs/over5mb.md' })).rejects.toMatchObject({
+      code: 'GITHUB_FILE_TOO_LARGE',
+    })
+
+    vi.restoreAllMocks()
+    const fetchSpy = vi.spyOn(globalThis, 'fetch')
+    await expect(new GithubApiProvider().file({ owner: 'o', repo: 'r', path: 'a.ts', ref: '../bad' })).rejects.toMatchObject({
+      code: 'GITHUB_BAD_REQUEST',
+    })
+    expect(fetchSpy).not.toHaveBeenCalled()
   })
 })

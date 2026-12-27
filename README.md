@@ -16,7 +16,7 @@ comments, or code.
 
 > Unofficial community plugin — not affiliated with DeepSeek or GitHub.
 >
-> **Harness compatibility**: **0.3.0** is typechecked (including `tests/`) and offline-tested against **DeepSeek Harness 0.4.0-alpha.1** (`@deepseek-ai/cordis@4.2.2-alpha.3`, `@deepseek-ai/schemastery@3.20.2-alpha.3`), declaring `engines.dsh: ">=0.1.0-0 <0.5.0-0"` for the 0.1.0–0.4.x range. Earlier releases in this line were live-verified on **0.2.2-rc.5**, **0.2.0-rc.2**, **0.1.7-rc.2**, and **0.1.6-alpha.2**.
+> **Harness compatibility**: **0.3.1** is typechecked (including `tests/`) and offline-tested against **DeepSeek Harness 0.4.0-rc.1** (`@deepseek-ai/cordis@4.3.0`, `@deepseek-ai/schemastery@3.21.0`), declaring `engines.dsh: ">=0.1.0-0 <0.5.0-0"` for the 0.1.0–0.4.x range. Earlier releases in this line were live-verified on **0.2.2-rc.5**, **0.2.0-rc.2**, **0.1.7-rc.2**, and **0.1.6-alpha.2**.
 > Version map in [Compatibility](#compatibility).
 
 ## Install
@@ -134,7 +134,8 @@ Either way the agent consults the matching skill before calling the tools.
 - The token is read only from an explicit literal config value, a hot-reloaded `tokenFile`, or the
   configured environment variable (`tokenEnv`); it never enters logs or tool output.
 - Every request refuses redirects, so the token can never be forwarded to another origin.
-- The token is sent only to the configured API host (`api.github.com` by default).
+- The token is sent only to the configured API host (`api.github.com` by default) over HTTPS or local loopback (`localhost` / `127.0.0.0/8` / `::1`), never over non-loopback plain HTTP.
+- All JSON API (25 MiB), error (1 MiB), and raw file (5 MiB) responses enforce streaming byte ceilings with immediate body cancellation to prevent OOM; `parseGithubUrl` allows only `github.com` / `www.github.com` by default (opt-in `allowedHosts` for GitHub Enterprise).
 - No write operations of any kind: the plugin cannot create issues, comment, or push code.
 
 ## Development
@@ -143,7 +144,7 @@ Node 24 or newer (DSH 0.3.0+ requires Node `^24.22.3 || >=26.13.1`):
 
 ```sh
 npm ci
-npm test          # 37 tests, fully offline (mocked HTTP)
+npm test          # 41 tests, fully offline (mocked HTTP)
 npm run typecheck # runs against the published DeepSeek Harness packages (src/ + tests/)
 npm run build
 ```
@@ -153,7 +154,7 @@ The repo pins its dependency tree in `package-lock.json`, and CI runs exactly th
 
 ## Compatibility notes
 
-- **Host compatibility gate (`engines.dsh`) vs npm `peerDependencies`**: DeepSeek Harness `app-boot` checks `engines.dsh` (`>=0.1.0-0 <0.5.0-0`) with `includePrerelease: true` so the 0.1.0–0.4.x line loads cleanly while future `0.5.0` breaking releases are gated. Because npm evaluates `peerDependencies` with `includePrerelease: false`, the package enumerates the verified prerelease version lines up to `<0.5.0-0` (including `@deepseek-ai/cordis@4.2.2-alpha.x` and `@deepseek-ai/schemastery@3.20.2-alpha.x`) to avoid false peer conflicts.
+- **Host compatibility gate (`engines.dsh`) vs npm `peerDependencies`**: DeepSeek Harness `app-boot` checks `engines.dsh` (`>=0.1.0-0 <0.5.0-0`) with `includePrerelease: true` so the 0.1.0–0.4.x line loads cleanly while future `0.5.0` breaking releases are gated. Because npm evaluates `peerDependencies` with `includePrerelease: false`, the package enumerates the verified prerelease version lines up to `<0.5.0-0` (covering `0.4.0-rc.1`, `@deepseek-ai/cordis@4.3.0`, and `@deepseek-ai/schemastery@3.21.0`) to avoid false peer conflicts.
 - **Chat mode tool allowlist (DSH `0.3.0-rc.3+`)**: Starting in DeepSeek Harness `0.3.0-rc.3`, the built-in **Chat mode** restricts available tools to `web_search` and `web_fetch` via an allowlist; third-party plugin tools (`github_*`) are intentionally hidden in Chat mode and remain available in **Standard mode** (and PTC mode).
 - **Historical note (`0.0.1-rc.1/rc.2`)**: Early upstream rc packages referenced an unpublished `@deepseek-ai/dsh-type-meta`; use `npm ci` with `package-lock.json` or `dsh plugin add` inside an existing harness workspace if an older resolver picks those versions.
 
@@ -161,6 +162,7 @@ The repo pins its dependency tree in `package-lock.json`, and CI runs exactly th
 
 | Plugin | DeepSeek Harness | Notes |
 |---|---|---|
+| 0.3.1 | **0.4.0-rc.1** (offline verified); `engines.dsh`: `0.1.0–0.4.x` | Upgraded `devDependencies`/lockfile to `@deepseek-ai/*@0.4.0-rc.1`, `cordis@~4.3.0`, and `schemastery@~3.21.0`; hardened HTTPS-only credential forwarding (`isCredentialSafeUrl`), streaming 25 MiB JSON / 1 MiB error response byte ceilings with body cancellation, `parseGithubUrl` default host allowlist (`github.com`/`www.github.com` + `allowedHosts` for GHE), `/contents` HTTP 403 `too_large` raw streaming fallback, and `file()` `normalizeGitRef` validation (41 tests). |
 | 0.3.0 | **0.4.0-alpha.1** (offline verified); `engines.dsh`: `0.1.0–0.4.x` | Added `github_get` kinds `pr`, `pr_files` (lockfile/binary patch skip), `pr_review_comments`, `commits`, `commit`, `compare`, and `tree` (recursive skeleton); added `url` shortcut parsing, `file` `startLine`/`endLine` slicing + 1–5 MB `vnd.github.raw+json` streaming fallback, bounded in-memory `ETag`/`304` quota-saving cache, hot-reloaded `tokenFile`/`tokenEnv`, `github_search` `sort`/`order`, and 403 primary rate-limit mapping to `GITHUB_RATE_LIMITED` (37 tests). |
 | 0.2.7 | **0.4.0-alpha.1** (offline verified); `engines.dsh`: `0.1.0–0.4.x` | Raised `engines.dsh` (`>=0.1.0-0 <0.5.0-0`) and prerelease `peerDependencies` (`>=0.3.1-0`, `>=0.4.0-0`, `cordis >=4.2.2-alpha.0`, `schemastery >=3.20.2-alpha.0`); upgraded `devDependencies` & `package-lock.json` to `@deepseek-ai/*@0.4.0-alpha.1` + `cordis@~4.2.2-alpha.3` + `schemastery@~3.20.2-alpha.3`; tightened `GithubErrorCode` union (11 codes) with self-explanatory TLS/auth/latest-release-404 hints, trimmed runtime `SKILL.md` to concise cross-tool & fallback rules, documented DSH `0.3.0-rc.3+` Chat mode allowlist, and expanded drift/regression tests (33 tests). |
 | 0.2.6 | **0.3.0-alpha.1** (offline verified); `engines.dsh`: `0.1.0–0.3.x` | Added `github_get` `kind="releases"` (paginated list with UTC timestamps and `Link`-header pagination) and `kind="release"` (by `tag` or latest stable, with full notes, assets, and tag traversal blocking); expanded `plugin-tool-github` skill with release workflow and non-anonymous API fallback rules (32 tests). |
@@ -176,7 +178,7 @@ The repo pins its dependency tree in `package-lock.json`, and CI runs exactly th
 | 0.1.2 | 0.1.0 – 0.1.6 | Path encoding + ref-aware `htmlUrl`. |
 | 0.1.0–0.1.1 | 0.1.0 line | `github_search` / `github_get`. |
 
-Typecheck (covering `src/` and `tests/`), build, and all 37 offline tests pass against `@deepseek-ai/*@0.4.0-alpha.1`.
+Typecheck (covering `src/` and `tests/`), build, and all 41 offline tests pass against `@deepseek-ai/*@0.4.0-rc.1`.
 
 ## License
 

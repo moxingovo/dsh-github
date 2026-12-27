@@ -36,7 +36,7 @@ type HarnessErrorCtor = new (message: string, code: string, options?: ErrorOptio
 /**
  * Resolve the host HarnessError base class from dsh-tools' own ToolArgsError
  * prototype without adding a hard dependency on @deepseek-ai/dsh-error or
- * @deepseek-ai/dsh-llm (preserving 0.1.x-0.3.x single-package compatibility).
+ * @deepseek-ai/dsh-llm (preserving 0.1.x-0.4.x single-package compatibility).
  */
 function resolveHarnessErrorCtor(): HarnessErrorCtor | undefined {
   const proto: unknown = Object.getPrototypeOf(ToolArgsError)

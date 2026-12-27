@@ -24,6 +24,10 @@ export declare const GITHUB_SEARCH_MAX_PER_PAGE = 100;
 export declare const GITHUB_SEARCH_RESULT_CAP = 1000;
 /** Ceiling for streaming raw file downloads when `/contents` omits base64 (>1 MB). */
 export declare const GITHUB_RAW_FILE_MAX_BYTES: number;
+/** Ceiling for streaming JSON API response reads (25 MiB). */
+export declare const GITHUB_JSON_RESPONSE_MAX_BYTES: number;
+/** Default allowed hostnames for `parseGithubUrl`. */
+export declare const GITHUB_DEFAULT_ALLOWED_URL_HOSTS: readonly string[];
 /** Default bounded ETag cache entry ceiling. */
 export declare const GITHUB_ETAG_CACHE_MAX_ENTRIES = 100;
 /** Default bounded ETag cache total estimated byte ceiling (12 MiB). */
@@ -50,8 +54,17 @@ export interface ParsedGithubUrl {
     readonly base?: string;
     readonly head?: string;
 }
+/** Return true when hostname points to a local loopback interface (localhost, 127.0.0.0/8, ::1). */
+export declare function isLoopbackHostname(hostname: string): boolean;
+/** Only send Authorization headers over HTTPS, or explicit local loopback URLs for testing. */
+export declare function isCredentialSafeUrl(url: URL): boolean;
+/** Options for `parseGithubUrl`. */
+export interface ParseGithubUrlOptions {
+    /** Additional allowed GitHub Enterprise hostnames (exact host match, case-insensitive). */
+    readonly allowedHosts?: readonly string[];
+}
 /** Parse a GitHub repository/resource web URL into normalized github_get parameters. */
-export declare function parseGithubUrl(rawUrl: string): ParsedGithubUrl;
+export declare function parseGithubUrl(rawUrl: string, options?: ParseGithubUrlOptions): ParsedGithubUrl;
 /** Classify diff files whose patch should be omitted to protect context budgets. */
 export declare function patchSkipReason(filename: string): string | undefined;
 /** Options for one provider instance. */
@@ -173,7 +186,7 @@ export declare class GithubApiProvider {
     }, signal?: AbortSignal): Promise<GithubTreeResult>;
     /**
      * Fetch one file's decoded text content (returns a directory listing if the path is a directory).
-     * For files between 1 MB and 5 MB where `/contents` omits base64 inline data,
+     * For files between 1 MB and 5 MB where `/contents` omits base64 inline data or returns HTTP 403 `too_large`,
      * falls back once to streaming `application/vnd.github.raw+json` with a hard 5 MB guard.
      */
     file(request: {

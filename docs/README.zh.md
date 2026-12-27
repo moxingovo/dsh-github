@@ -15,7 +15,7 @@
 
 > 非官方社区插件，与 DeepSeek、GitHub 官方均无关。
 >
-> **Harness 兼容性**：**0.3.0** 已针对 **DeepSeek Harness 0.4.0-alpha.1**（`@deepseek-ai/cordis@4.2.2-alpha.3`、`@deepseek-ai/schemastery@3.20.2-alpha.3`）完成全量类型检查（含 `tests/`）与离线测试，并声明 `engines.dsh: ">=0.1.0-0 <0.5.0-0"` 覆盖 0.1.0–0.4.x 范围；本系列早期版本已在 **0.2.2-rc.5**、**0.2.0-rc.2**、**0.1.7-rc.2** 与 **0.1.6-alpha.2** 上实机验证。
+> **Harness 兼容性**：**0.3.1** 已针对 **DeepSeek Harness 0.4.0-rc.1**（`@deepseek-ai/cordis@4.3.0`、`@deepseek-ai/schemastery@3.21.0`）完成全量类型检查（含 `tests/`）与离线测试，并声明 `engines.dsh: ">=0.1.0-0 <0.5.0-0"` 覆盖 0.1.0–0.4.x 范围；本系列早期版本已在 **0.2.2-rc.5**、**0.2.0-rc.2**、**0.1.7-rc.2** 与 **0.1.6-alpha.2** 上实机验证。
 > 版本对照见[兼容性](#兼容性)。
 
 ## 安装
@@ -129,7 +129,8 @@ cp -r node_modules/dsh-plugin-github/skills/* ~/.dsh/skills/
 
 - token 只从显式字面量配置、热读取的 `tokenFile` 或配置的环境变量（`tokenEnv`）读取，绝不进入日志或工具输出。
 - 每次请求拒绝重定向，token 不可能被转发到其他源。
-- token 只发送给配置的 API 主机（默认 `api.github.com`）。
+- token 只会在 HTTPS 或本地回环地址（`localhost` / `127.0.0.0/8` / `::1`）上发送给配置的 API 主机（默认 `api.github.com`），绝不通过非回环明文 HTTP 外泄。
+- JSON API（25 MiB）、错误响应（1 MiB）与 raw 文件（5 MiB）全链路实施流式字节上限，超限时立即取消底层流防 OOM；`parseGithubUrl` 默认仅允许 `github.com` / `www.github.com`（GitHub Enterprise 可通过 `allowedHosts` 显式放行）。
 - 没有任何写操作：插件不能创建 issue、不能评论、不能推送代码。
 
 ## 开发
@@ -138,7 +139,7 @@ cp -r node_modules/dsh-plugin-github/skills/* ~/.dsh/skills/
 
 ```sh
 npm ci
-npm test          # 37 项，完全离线（HTTP 全部 mock）
+npm test          # 41 项，完全离线（HTTP 全部 mock）
 npm run typecheck # 针对已发布的 DeepSeek Harness 包执行（含 src/ 与 tests/）
 npm run build
 ```
@@ -148,7 +149,7 @@ npm run build
 
 ## 兼容性说明
 
-- **宿主版本门禁（`engines.dsh`）与 npm `peerDependencies`**：DeepSeek Harness 的 `app-boot` 优先按 `includePrerelease: true` 检查 `engines.dsh`（`>=0.1.0-0 <0.5.0-0`），确保 0.1.0–0.4.x 正常加载并在未来 `0.5.0` 破坏性更新时拦截。npm 解析 `peerDependencies` 默认 `includePrerelease: false`，因此本包在 `peerDependencies` 中显式覆盖各已验证预发布版本线至 `<0.5.0-0`（含 `@deepseek-ai/cordis@4.2.2-alpha.x` 与 `@deepseek-ai/schemastery@3.20.2-alpha.x`）。
+- **宿主版本门禁（`engines.dsh`）与 npm `peerDependencies`**：DeepSeek Harness 的 `app-boot` 优先按 `includePrerelease: true` 检查 `engines.dsh`（`>=0.1.0-0 <0.5.0-0`），确保 0.1.0–0.4.x 正常加载并在未来 `0.5.0` 破坏性更新时拦截。npm 解析 `peerDependencies` 默认 `includePrerelease: false`，因此本包在 `peerDependencies` 中显式覆盖各已验证预发布版本线至 `<0.5.0-0`（覆盖 `0.4.0-rc.1`、`@deepseek-ai/cordis@4.3.0` 与 `@deepseek-ai/schemastery@3.21.0`）。
 - **聊天模式工具白名单（DSH `0.3.0-rc.3+`）**：自 DeepSeek Harness `0.3.0-rc.3` 起，内置「聊天模式（Chat mode）」通过工具白名单仅启用 `web_search` 与 `web_fetch`，第三方插件工具（`github_*`）在该模式下不会暴露，请在「标准模式（Standard mode）」或 PTC 模式中使用。
 - **历史备注（`0.0.1-rc.1/rc.2`）**：上游极早期 rc 包曾引用未发布的 `@deepseek-ai/dsh-type-meta`；若旧解析器命中这些版本，请使用 `npm ci` 或在已有 harness 工作区内执行 `dsh plugin add`。
 
@@ -156,6 +157,7 @@ npm run build
 
 | 插件版本 | DeepSeek Harness | 说明 |
 |---|---|---|
+| 0.3.1 | **0.4.0-rc.1**（离线验证）；`engines.dsh`: `0.1.0–0.4.x` | 升级 `devDependencies`/锁文件至 `@deepseek-ai/*@0.4.0-rc.1`、`cordis@~4.3.0` 与 `schemastery@~3.21.0`；加固非回环明文 HTTP 剥离 `Authorization`（`isCredentialSafeUrl`）、25 MiB JSON / 1 MiB 错误响应流式上限与流取消、`parseGithubUrl` 默认 `github.com`/`www.github.com` 域名白名单（支持 GHE `allowedHosts`）、`/contents` HTTP 403 `too_large` raw 流式回退及 `file()` `normalizeGitRef` 校验（共 41 项单测）。 |
 | 0.3.0 | **0.4.0-alpha.1**（离线验证）；`engines.dsh`: `0.1.0–0.4.x` | `github_get` 新增 `pr`、`pr_files`（跳过锁文件/二进制 patch）、`pr_review_comments`（行内评审评论）、`commits`、`commit`、`compare` 与 `tree`（递归目录树）；支持 `url` 快捷解析、`file` `startLine`/`endLine` 按行截取及 1–5MB `vnd.github.raw+json` 流式回退、进程内有界 `ETag`/`304` 省配额缓存、`tokenFile`/`tokenEnv` 热读取、`github_search` `sort`/`order`，并将 403 `x-ratelimit-remaining: 0` 精确归类为 `GITHUB_RATE_LIMITED`（共 37 项单测）。 |
 | 0.2.7 | **0.4.0-alpha.1**（离线验证）；`engines.dsh`: `0.1.0–0.4.x` | 放宽 `engines.dsh`（`>=0.1.0-0 <0.5.0-0`）与 prerelease `peerDependencies`（覆盖 `0.3.1-0`/`0.4.0-0`、`cordis@4.2.2-alpha.x` 与 `schemastery@3.20.2-alpha.x`）；升级 `devDependencies` 与 `package-lock.json` 至 `@deepseek-ai/*@0.4.0-alpha.1`、`cordis@~4.2.2-alpha.3` 与 `schemastery@~3.20.2-alpha.3`；收紧 `GithubErrorCode` 强类型联合（11 项）并补齐 TLS/401/无 tag release 404 运行时自解释提示、精简运行期 `SKILL.md` 为跨工具与越界回退策略、补充 DSH `0.3.0-rc.3+` 聊天模式白名单说明并加固防漂移/回归单测（共 33 项单测）。 |
 | 0.2.6 | **0.3.0-alpha.1**（离线验证）；`engines.dsh`: `0.1.0–0.3.x` | `github_get` 新增 `releases`（分页列表，精确 UTC 时间戳与 `Link` 头分页）与 `release`（按 `tag` 或最新正式版读取完整发布说明与资产，含 tag 路径穿越阻断）；`plugin-tool-github` 技能补齐发版查询策略与禁止匿名裸连 `api.github.com` 的越界回退规范（共 32 项单测）。 |
@@ -171,7 +173,7 @@ npm run build
 | 0.1.2 | 0.1.0 – 0.1.6 | 路径编码 + ref 感知的 `htmlUrl`。 |
 | 0.1.0–0.1.1 | 0.1.0 线 | `github_search` / `github_get`。 |
 
-typecheck（覆盖 `src/` 与 `tests/`）、build 与全部 37 项离线测试针对 `@deepseek-ai/*@0.4.0-alpha.1` 通过。
+typecheck（覆盖 `src/` 与 `tests/`）、build 与全部 41 项离线测试针对 `@deepseek-ai/*@0.4.0-rc.1` 通过。
 
 ## 许可证
 
