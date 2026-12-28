@@ -30,7 +30,18 @@ jobs:
           node-version: 24
           cache: npm
 
-      # Same four commands as ci.yml, from the committed lockfile.
+      - name: Verify tag matches package.json version
+        if: github.event_name == 'push'
+        shell: bash
+        run: |
+          tag_version="${GITHUB_REF_NAME#v}"
+          pkg_version="$(node -p "require('./package.json').version")"
+          if [ "${tag_version}" != "${pkg_version}" ]; then
+            echo "Tag version (${tag_version}) does not match package.json version (${pkg_version})" >&2
+            exit 1
+          fi
+
+      # Same verification commands as ci.yml, from the committed lockfile.
       - name: Install
         run: npm ci --registry=https://registry.npmjs.org/
 
@@ -42,6 +53,16 @@ jobs:
 
       - name: Build
         run: npm run build
+
+      - name: Verify committed lib/ has no drift or untracked files
+        shell: bash
+        run: |
+          git diff --exit-code -- lib/
+          if [ -n "$(git status --porcelain -- lib/)" ]; then
+            echo "Untracked or modified files found under lib/:" >&2
+            git status --porcelain -- lib/ >&2
+            exit 1
+          fi
 
       # The publishable artifact, so a release can be consumed without cloning.
       - name: Pack

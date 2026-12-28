@@ -4,6 +4,42 @@
 GitHub Release 正文。因此**顶部那一节的标题必须正好等于 `package.json` 的 version**
 (例如 `## 0.1.4`),并且这一节要自带完整叙述 —— 正文会一直取到下一个 `## ` 为止。
 
+## 0.4.0
+
+(2026-12-28) **架构大版本升级：拆分 `github_get` 为 3 个正交领域工具（共 4 工具：`github_search` / `github_repo` / `github_issue_pr` / `github_git`），重构核心层为 6 个模块化文件（含双端共享 `formatters.ts`），全面修复两轮白盒审计与独立复查发现的 29 项功能、安全、渲染、声明与 CI 缺陷**。
+
+### Breaking Changes（0.3.x → 0.4.0 迁移指南）
+
+- **工具拆分**：原 18 参、14 分支的单一 `github_get` 工具拆分为 3 个正交领域工具（搭配 `github_search` 共 4 个工具），大幅收紧参数与 DSH PTC `output.schema` 体积：
+  - `github_repo`：`repo` / `tree` / `dir` / `file` / `releases` / `release`
+  - `github_issue_pr`：`issue` / `issue_comments` / `pr` / `pr_files` / `pr_review_comments`
+  - `github_git`：`commits` / `commit` / `compare`
+  - 将某领域 URL 误传入其他工具时返回结构化 `GITHUB_BAD_REQUEST` 并精确指路目标工具名。
+- **非 2xx 超限错误页语义统一**：非 2xx 响应体不再因超过上限而覆写为 `GITHUB_BAD_RESPONSE`，改为流式读取最多 `64 KiB`（`GITHUB_ERROR_BODY_MAX_BYTES`）后立即取消底层流，完整保留原始 HTTP 状态码映射（如 `429` `GITHUB_RATE_LIMITED`、`502` `GITHUB_API_ERROR`）。
+- **`tokenFile` 失败策略收紧**：`ENOENT`/`ENOTDIR` 仍优雅回退环境变量或匿名，但非普通文件（目录/设备/FIFO/socket）与权限错误（`EACCES`/`EPERM`）改为 Fail-Closed 抛出 `GITHUB_BAD_REQUEST`。
+
+### 核心重构与全量修复
+
+- **模块化核心层**：将原单文件 `src/provider.ts` 与 `src/tools.ts` 拆分为 `src/types.ts`、`src/url.ts`、`src/http.ts`、`src/mappers.ts`、`src/provider.ts` 与双端共享 `src/formatters.ts`。
+- **P1 功能修复**：
+  - `formatPrFilesOutput` 在 `path` 过滤空页但 `hasMore: true` 时保留 `pass page: N+1` 翻页提示；
+  - `inferWebOriginFromBaseUrl` 贯通 `mapTreeData` / `mapCompareData` / `mapContentData` / `mapFileData` 与 `file()`，修复 GHE 下 `tree`/空目录/`compare`/回退链接错指公网 `github.com`；
+  - `file()` / `mapContentData` / `mapFileData` 统一使用 `encodePathSegments(ref)`，修复含 `/` 分支名生成的 GitHub 网页链接 404；
+  - `parseGithubUrl` 支持现代带列号锚点 `#L10C1-L25C15` / `#L42C5`、文件提交历史 `/commits/<ref>/<path>`、评论锚点 `#discussion_rN` / `#issuecomment-N`，并拒绝 `/releases/download/...`、`/pull/N/commits` 与多余尾段；`parseRepoArgs` 实现 `startLine`/`endLine` 对称覆盖；
+  - 401 报错删除不存在的 `GITHUB_TOKEN_FILE` 幽灵环境变量指引；
+  - `formatIssueOutput`、`formatDirOutput`、`formatRepoOutput` 补齐严格字符上限截断保护；`githubFileOutput` 去除尾随 `\n` 哨兵行避免 `totalLines` 多算 1 行。
+- **P2 安全与鲁棒性**：
+  - `tokenFile` 改用 `O_RDONLY | O_NONBLOCK` + `fh.stat()` 检查 `isFile()` + 定长 `fh.read()`（兼消 TOCTOU、FIFO/设备文件挂起与 UTF-8 BOM），透传 `AbortSignal`；
+  - `causeCode()` 深度解包 Node 22/24 双栈 `AggregateError.errors` 与多层 `cause`（优先识别 TLS 拦截码）；重试集移除 `ETIMEDOUT` / `UND_ERR_CONNECT_TIMEOUT` 并为 `file()` 多跳共享单次总超时 deadline；
+  - `readRawFileResponse` 在流式读取前 8 KiB 确认非 UTF-16 BOM 且含 NUL 时立即取消流早停；`readResponseTextWithLimit` 改用流式 `TextDecoder` 降峰值内存；`decodeTextBytes` 剥离 UTF-8 BOM 并对 UTF-16 使用 `{ fatal: true }` + `\u0000` 校验；
+  - `EtagLruCache` 修复资源涨超 2 MiB 或新 200 缺 ETag 时未清除旧缓存条目的 Bug；
+  - `rethrowGithubToolError` 为 `HarnessError` 反射构造补齐 `try/catch` 与属性断言回退；`registerOptionalBundledSkill` 忽略外部 `candidate.locator` 仅读闭包 `skillFile`，支持 UTF-8 BOM 与多行 YAML `description:`；
+  - 公网 UGC（Issue/PR/评论/Release/Commit/Search）剥离高危 Bidi/零宽控制字符并补充不可信外部数据边界提示（源码文件与代码 diff 原样保留）；`formatSearchOutput` 转义 `[` / `]`；diff 与 hunk 使用动态反引号围栏；评论与提交改为按条计预算并自动闭合被截断的代码围栏；`renderDiffFileBlocks` 按剩余有 patch 文件数动态分配配额。
+- **P3 构建产物、CI 与文档闭环**：
+  - `npm run build` 自动执行 `scripts/fix-dts.mjs` 将 `lib/*.d.ts` 中相对 `.ts` 扩展名改写为 `.js`，关闭 `sourceMap` 并从 `package.json` `files` 移除 154.5 kB 断链 `.js.map`；
+  - `ci.yml` 增加 Node `[22, 24]` 矩阵与 `lib/` 未跟踪文件检测；`release.yml` 补齐 `lib/` 防漂移校验与 tag / `package.json` 版本一致性校验；`prepublishOnly` 串联 `typecheck` + `test` + `build`；
+  - `scripts/live-contract.mjs` 实测拦截断言第 2 项确实发送 `If-None-Match` 且收到 HTTP `304`；统一 `cordis.patch.yml` 与双语 README 插件 `id: github`。
+
 ## 0.3.2
 
 (2026-12-27) **安全加固（非回环明文 HTTP 凭据 Fail-Closed、`tokenFile` 展开 `~/` 与 4 KiB/单行校验、非 2xx 错误响应全链路 1 MiB 流式上限）、GHE `allowedUrlHosts` 配置贯通、UTF-16 BOM 解码、`#L` 行号锚点、同源 3xx 重命名提示与可选接入 DSH 原生 `ctx.skills` / `ctx.credentials`**。

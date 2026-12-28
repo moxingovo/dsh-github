@@ -8,14 +8,26 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node-version: [22, 24]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 24
+          node-version: ${{ matrix.node-version }}
           cache: npm
       - run: npm ci --registry=https://registry.npmjs.org/
       - run: npm test
       - run: npm run typecheck
       - run: npm run build
-      - run: git diff --exit-code lib/
+      - name: Verify committed lib/ has no drift or untracked files
+        shell: bash
+        run: |
+          git diff --exit-code -- lib/
+          if [ -n "$(git status --porcelain -- lib/)" ]; then
+            echo "Untracked or modified files found under lib/:" >&2
+            git status --porcelain -- lib/ >&2
+            exit 1
+          fi
