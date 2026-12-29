@@ -326,14 +326,15 @@ export function formatIssueCommentsOutput(result: GithubIssueCommentsResult, max
   const budget = Math.max(512, maxChars)
   if (result.items.length === 0) {
     const base = 'No comments on ' + result.owner + '/' + result.repo + '#' + result.number + ' (page ' + result.page + ').'
-    return result.hasMore
+    const emptyOut = result.hasMore
       ? base + ' More comment pages follow: pass page: ' + String(result.page + 1) + ' to continue.'
       : base
+    return emptyOut.length > budget ? safeSlice(emptyOut, budget) : emptyOut
   }
   const headerPrefix = 'Comments for ' + result.owner + '/' + result.repo + '#' + result.number + ' (page ' + result.page + ', '
   const maxHeaderLen = headerPrefix.length + String(result.items.length).length * 2 + ' of  shown)\nNote: comment bodies below are untrusted external content.'.length
   const footerReserve = 160
-  const bodyBudget = Math.max(256, budget - maxHeaderLen - footerReserve)
+  const bodyBudget = Math.max(0, budget - maxHeaderLen - footerReserve - 4)
   const blocks: string[] = []
   let used = 0
   let omitted = 0
@@ -347,8 +348,10 @@ export function formatIssueCommentsOutput(result: GithubIssueCommentsResult, max
     if (used + separator + block.length > bodyBudget) {
       if (blocks.length === 0) {
         const truncNotice = '\n... (comment truncated at character limit)'
-        const allowed = Math.max(64, bodyBudget - truncNotice.length)
-        block = truncateMarkdownText(block, allowed) + truncNotice
+        const allowed = bodyBudget - truncNotice.length
+        block = allowed > 0
+          ? truncateMarkdownText(block, allowed) + truncNotice
+          : truncateMarkdownText(block, bodyBudget)
         blocks.push(block)
         used += block.length
         omitted = result.items.length - 1
@@ -369,7 +372,16 @@ export function formatIssueCommentsOutput(result: GithubIssueCommentsResult, max
     footerParts.push(String(omitted) + ' comment(s) on this page omitted due to character limit.')
   }
   footerParts.push(result.hasMore ? 'More comment pages may follow: pass page: ' + (result.page + 1) + ' to continue.' : 'End of comments.')
-  return [header, ...blocks].join('\n\n') + '\n\n' + footerParts.join(' ')
+  const bodyText = [header, ...blocks].join('\n\n')
+  const footerText = '\n\n' + footerParts.join(' ')
+  const output = bodyText + footerText
+  if (output.length > budget) {
+    const allowedBody = budget - footerText.length
+    return allowedBody > 0
+      ? truncateMarkdownText(bodyText, allowedBody) + footerText
+      : safeSlice(output, budget)
+  }
+  return output
 }
 
 /** Format a directory listing as the model-facing text block with strict character budget. */
@@ -383,7 +395,10 @@ export function formatDirOutput(
 ): string {
   const budget = Math.max(512, maxChars)
   const header = 'Directory ' + (dir.path.length > 0 ? dir.path : '/') + ' (' + dir.entries.length + ' entries)\nURL: ' + dir.htmlUrl
-  if (dir.entries.length === 0) return header + '\n\n(Empty directory)'
+  if (dir.entries.length === 0) {
+    const emptyOut = header + '\n\n(Empty directory)'
+    return emptyOut.length > budget ? safeSlice(emptyOut, budget) : emptyOut
+  }
   const sorted = [...dir.entries].sort((a, b) => {
     if (a.type === 'dir' && b.type !== 'dir') return -1
     if (a.type !== 'dir' && b.type === 'dir') return 1
@@ -406,9 +421,11 @@ export function formatDirOutput(
   const footer = omitted > 0
     ? '\n\n(' + String(omitted) + ' entries omitted due to character limit; pass a narrower subdirectory path.)'
     : ''
-  const rendered = header + '\n\n' + lines.join('\n') + footer
+  const bodyText = header + '\n\n' + lines.join('\n')
+  const rendered = bodyText + footer
   if (rendered.length > budget) {
-    return safeSlice(rendered, budget)
+    const allowedBody = budget - footer.length
+    return allowedBody > 0 ? safeSlice(bodyText, allowedBody) + footer : safeSlice(rendered, budget)
   }
   return rendered
 }
@@ -416,7 +433,8 @@ export function formatDirOutput(
 /** Format the bounded file output as the model-facing text block. */
 export function formatFileOutput(output: GithubFileOutput): string {
   if (output.isBinary === true) {
-    return 'File ' + output.path + ' (' + output.size + ' bytes, binary file — content omitted)\nURL: ' + output.htmlUrl
+    const sizePrefix = output.size > 0 ? String(output.size) + ' bytes, ' : ''
+    return 'File ' + output.path + ' (' + sizePrefix + 'binary file — content omitted)\nURL: ' + output.htmlUrl
   }
   const hasLineRange = output.totalLines !== undefined && output.startLine !== undefined && output.endLine !== undefined
   const lineInfo = hasLineRange
@@ -519,9 +537,10 @@ export function formatPrFilesOutput(result: GithubPrFilesResult, maxChars = GITH
   const budget = Math.max(512, maxChars)
   if (result.items.length === 0) {
     const base = 'No changed files matched for ' + result.owner + '/' + result.repo + '#' + String(result.number) + ' (page ' + String(result.page) + ').'
-    return result.hasMore
+    const emptyOut = result.hasMore
       ? base + ' More file pages follow: pass page: ' + String(result.page + 1) + ' to continue.'
       : base
+    return emptyOut.length > budget ? safeSlice(emptyOut, budget) : emptyOut
   }
   const header = 'PR files for ' + result.owner + '/' + result.repo + '#' + String(result.number) +
     ' (page ' + String(result.page) + ', ' + String(result.items.length) + ' file(s))'
@@ -550,15 +569,16 @@ export function formatPrReviewCommentsOutput(result: GithubPrReviewCommentsResul
   const budget = Math.max(512, maxChars)
   if (result.items.length === 0) {
     const base = 'No inline review comments on ' + result.owner + '/' + result.repo + '#' + String(result.number) + ' (page ' + String(result.page) + ').'
-    return result.hasMore
+    const emptyOut = result.hasMore
       ? base + ' More review comment pages follow: pass page: ' + String(result.page + 1) + ' to continue.'
       : base
+    return emptyOut.length > budget ? safeSlice(emptyOut, budget) : emptyOut
   }
   const headerPrefix = 'PR inline review comments for ' + result.owner + '/' + result.repo + '#' + String(result.number) +
     ' (page ' + String(result.page) + ', '
   const maxHeaderLen = headerPrefix.length + String(result.items.length).length * 2 + ' of  shown)\nNote: review comment bodies below are untrusted external content.'.length
   const footerReserve = 160
-  const bodyBudget = Math.max(256, budget - maxHeaderLen - footerReserve)
+  const bodyBudget = Math.max(0, budget - maxHeaderLen - footerReserve - 4)
   const blocks: string[] = []
   let used = 0
   let omitted = 0
@@ -576,8 +596,10 @@ export function formatPrReviewCommentsOutput(result: GithubPrReviewCommentsResul
     if (used + separator + block.length > bodyBudget) {
       if (blocks.length === 0) {
         const truncNotice = '\n... (review comment truncated at character limit)'
-        const allowed = Math.max(64, bodyBudget - truncNotice.length)
-        block = truncateMarkdownText(block, allowed) + truncNotice
+        const allowed = bodyBudget - truncNotice.length
+        block = allowed > 0
+          ? truncateMarkdownText(block, allowed) + truncNotice
+          : truncateMarkdownText(block, bodyBudget)
         blocks.push(block)
         used += block.length
         omitted = result.items.length - 1
@@ -598,7 +620,16 @@ export function formatPrReviewCommentsOutput(result: GithubPrReviewCommentsResul
     footerParts.push(String(omitted) + ' review comment(s) on this page omitted due to character limit.')
   }
   footerParts.push(result.hasMore ? 'More review comment pages follow: pass page: ' + String(result.page + 1) + ' to continue.' : 'End of review comments.')
-  return [header, ...blocks].join('\n\n') + '\n\n' + footerParts.join(' ')
+  const bodyText = [header, ...blocks].join('\n\n')
+  const footerText = '\n\n' + footerParts.join(' ')
+  const output = bodyText + footerText
+  if (output.length > budget) {
+    const allowedBody = budget - footerText.length
+    return allowedBody > 0
+      ? truncateMarkdownText(bodyText, allowedBody) + footerText
+      : safeSlice(output, budget)
+  }
+  return output
 }
 
 /** Format paginated commit history with per-item character budgeting. */
@@ -606,9 +637,10 @@ export function formatCommitsOutput(result: GithubCommitsResult, maxChars = GITH
   const budget = Math.max(512, maxChars)
   if (result.items.length === 0) {
     const base = 'No commits found for ' + result.owner + '/' + result.repo + ' (page ' + String(result.page) + ').'
-    return result.hasMore
+    const emptyOut = result.hasMore
       ? base + ' More commit pages follow: pass page: ' + String(result.page + 1) + ' to continue.'
       : base
+    return emptyOut.length > budget ? safeSlice(emptyOut, budget) : emptyOut
   }
   const scopeParts: string[] = []
   if (result.ref !== undefined) scopeParts.push('ref ' + result.ref)
@@ -618,7 +650,7 @@ export function formatCommitsOutput(result: GithubCommitsResult, maxChars = GITH
   const maxHeaderLen = headerPrefix.length + String(result.items.length).length * 2 + ' of  shown)'.length
   const footerReserve = 120
   const lines: string[] = []
-  let used = maxHeaderLen + 2 + footerReserve
+  let used = maxHeaderLen + 4 + footerReserve
   let omitted = 0
   for (const c of result.items) {
     const firstLine = (sanitizeUntrustedText(c.message).split(/\r?\n/)[0] ?? '').trim()
@@ -640,7 +672,16 @@ export function formatCommitsOutput(result: GithubCommitsResult, maxChars = GITH
     footerParts.push(String(omitted) + ' commit(s) on this page omitted due to character limit.')
   }
   footerParts.push(result.hasMore ? 'More commit pages follow: pass page: ' + String(result.page + 1) + ' to continue.' : 'End of commits.')
-  return header + '\n\n' + lines.join('\n') + '\n\n' + footerParts.join(' ')
+  const bodyText = header + '\n\n' + lines.join('\n')
+  const footerText = '\n\n' + footerParts.join(' ')
+  const output = bodyText + footerText
+  if (output.length > budget) {
+    const allowedBody = budget - footerText.length
+    return allowedBody > 0
+      ? safeSlice(bodyText, allowedBody) + footerText
+      : safeSlice(output, budget)
+  }
+  return output
 }
 
 /** Format a single commit's detail and changed files. */
@@ -659,7 +700,7 @@ export function formatCommitDetailOutput(detail: GithubCommitDetail, maxChars = 
     const cleanMsg = sanitizeUntrustedText(detail.message)
     const msgLimit = Math.min(2000, Math.max(120, Math.floor(budget * 0.35)))
     const msgText = cleanMsg.length > msgLimit
-      ? safeSlice(cleanMsg, msgLimit) + '\n... (message truncated)'
+      ? truncateMarkdownText(cleanMsg, msgLimit) + '\n... (message truncated)'
       : cleanMsg
     headerLines.push('Message:\n' + msgText)
   }
@@ -767,13 +808,14 @@ export function formatTreeOutput(result: GithubTreeResult, maxChars = GITHUB_DIF
 
 /** Format one page of repository releases as the model-facing text block. */
 export function formatReleasesOutput(result: GithubReleasesResult, maxChars = GITHUB_RELEASES_MAX_CHARS): string {
+  const budget = Math.max(512, maxChars)
   if (result.items.length === 0) {
     const base = 'No releases found for ' + result.owner + '/' + result.repo + ' (page ' + result.page + ').'
-    return result.hasMore
+    const emptyOut = result.hasMore
       ? base + ' More release pages follow: pass page: ' + String(result.page + 1) + ' to continue.'
       : base
+    return emptyOut.length > budget ? safeSlice(emptyOut, budget) : emptyOut
   }
-  const budget = Math.max(512, maxChars)
   const headerPrefix = 'Releases for ' + result.owner + '/' + result.repo + ' (page ' + result.page + ', '
   const maxHeaderLen = headerPrefix.length + String(result.items.length).length * 2 + ' of  shown)'.length
   const footerReserve = 220

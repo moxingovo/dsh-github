@@ -17,8 +17,8 @@ export type { GithubFileOutput, GithubGitKind, GithubIssuePrKind, GithubReadKind
 export declare const name = "dsh-plugin-github";
 /** Services required before the plugin starts. */
 export declare const inject: string[];
-/** Default cooperative tool-call timeout budget (ms). */
-export declare const DEFAULT_GITHUB_TOOL_TIMEOUT_MS = 30000;
+/** Default cooperative tool-call timeout budget (ms): 2s above default requestTimeoutMs so internal timeouts surface GITHUB_REQUEST_FAILED deterministically. */
+export declare const DEFAULT_GITHUB_TOOL_TIMEOUT_MS = 32000;
 /** Default page-size ceiling for github_search. */
 export declare const DEFAULT_GITHUB_SEARCH_MAX_PER_PAGE = 30;
 /** Environment variable naming the optional GitHub access token. */

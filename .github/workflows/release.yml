@@ -45,9 +45,6 @@ jobs:
       - name: Install
         run: npm ci --registry=https://registry.npmjs.org/
 
-      - name: Test
-        run: npm test
-
       - name: Typecheck
         run: npm run typecheck
 
@@ -63,6 +60,12 @@ jobs:
             git status --porcelain -- lib/ >&2
             exit 1
           fi
+
+      - name: Verify emitted NodeNext declarations
+        run: npm run typecheck:dist
+
+      - name: Test
+        run: npm test
 
       # The publishable artifact, so a release can be consumed without cloning.
       - name: Pack
@@ -95,6 +98,7 @@ jobs:
       # Release body = the `## <version>` section of CHANGELOG.md, verbatim.
       # A missing section fails the run instead of publishing an empty release.
       - name: Extract release notes from CHANGELOG
+        id: release_meta
         shell: bash
         run: |
           section="${GITHUB_REF_NAME#v}"
@@ -103,16 +107,17 @@ jobs:
             echo "No CHANGELOG section found for ${section}" >&2
             exit 1
           fi
+          if [[ "${section}" == *-* ]]; then
+            echo "prerelease=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "prerelease=false" >> "${GITHUB_OUTPUT}"
+          fi
 
-      - name: Delete stale release for this tag (re-publish safety)
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh release delete "${GITHUB_REF_NAME}" --yes || true
-
-      - name: Create Release
-        uses: softprops/action-gh-release@v2
+      - name: Create or update Release
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2 (v2)
         with:
           tag_name: ${{ github.ref_name }}
+          prerelease: ${{ steps.release_meta.outputs.prerelease == 'true' }}
           files: artifacts/*.tgz
+          fail_on_unmatched_files: true
           body_path: RELEASE_NOTES.md

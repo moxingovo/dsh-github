@@ -175,7 +175,13 @@ export interface GithubApiProviderOptions {
   /** Environment variable naming the token, read dynamically on every request when token/tokenFile are absent. */
   tokenEnv?: string
   /** Optional async/sync fallback token resolver checked after token/tokenFile/tokenEnv. */
-  tokenResolver?: (signal?: AbortSignal) => Promise<string | undefined> | string | undefined
+  tokenResolver?: (
+    signal?: AbortSignal,
+  ) =>
+    | Promise<string | { readonly token: string; readonly source?: string } | undefined>
+    | string
+    | { readonly token: string; readonly source?: string }
+    | undefined
   /** User-Agent header; defaults to GITHUB_DEFAULT_USER_AGENT. */
   userAgent?: string
   /** Per-operation timeout (ms); defaults to GITHUB_DEFAULT_REQUEST_TIMEOUT_MS. */
@@ -439,7 +445,7 @@ export class GithubApiProvider {
       if (cleanedPath.length > 0 && isContentsTooLargeError(error)) {
         const raw = await this.requestRawFile(endpoint, params, GITHUB_RAW_FILE_MAX_BYTES, signal, operationSignal)
         if (raw.isBinary) {
-          return { entryType: 'file', path: cleanedPath, htmlUrl: fallbackHtmlUrl, size: raw.reportedSize ?? raw.bytes.byteLength, content: '', isBinary: true }
+          return { entryType: 'file', path: cleanedPath, htmlUrl: fallbackHtmlUrl, size: raw.reportedSize ?? 0, content: '', isBinary: true }
         }
         const decoded = decodeTextBytes(raw.bytes)
         if (decoded.isBinary) {
@@ -466,7 +472,7 @@ export class GithubApiProvider {
         const resolvedFallbackUrl = webOrigin + '/' + encodeURIComponent(owner) + '/' + encodeURIComponent(repo) + '/blob/' + refSegment + '/' + encodePathSegments(path)
         const htmlUrl = typeof record.html_url === 'string' && record.html_url.length > 0 ? record.html_url : resolvedFallbackUrl
         if (raw.isBinary) {
-          return { entryType: 'file', path, htmlUrl, size: raw.reportedSize ?? size, content: '', isBinary: true }
+          return { entryType: 'file', path, htmlUrl, size: size > 0 ? size : (raw.reportedSize ?? 0), content: '', isBinary: true }
         }
         const decoded = decodeTextBytes(raw.bytes)
         if (decoded.isBinary) {
@@ -565,12 +571,12 @@ export class GithubApiProvider {
     }
     if (this.options.tokenResolver !== undefined) {
       if (isAborted(signal)) throw signal!.reason
-      let resolvedRaw: string | undefined
+      let resolvedRaw: string | { readonly token: string; readonly source?: string } | undefined
       try {
         const pending = Promise.resolve(this.options.tokenResolver(signal))
         resolvedRaw = signal === undefined
           ? await pending
-          : await new Promise<string | undefined>((resolve, reject) => {
+          : await new Promise<string | { readonly token: string; readonly source?: string } | undefined>((resolve, reject) => {
               if (signal.aborted) {
                 reject(signal.reason)
                 return
@@ -587,7 +593,11 @@ export class GithubApiProvider {
         // Resolver lookup errors fall through to anonymous access.
       }
       if (resolvedRaw !== undefined) {
-        const resolved = assertValidTokenValue(resolvedRaw, 'tokenResolver')
+        const rawValue = typeof resolvedRaw === 'string' ? resolvedRaw : resolvedRaw.token
+        const sourceLabel = typeof resolvedRaw === 'string'
+          ? 'tokenResolver'
+          : (resolvedRaw.source !== undefined && resolvedRaw.source.trim().length > 0 ? resolvedRaw.source.trim() : 'tokenResolver')
+        const resolved = assertValidTokenValue(rawValue, sourceLabel)
         if (resolved.length > 0) return resolved
       }
     }
@@ -679,12 +689,20 @@ export class GithubApiProvider {
       return { body: cached.body, headers: replayHeaders }
     }
     if (response.status >= 300 && response.status < 400) {
+      if (cacheable && cached !== undefined) this.etagCache.delete(cacheKey)
       void response.body?.cancel().catch(() => undefined)
       throw new GithubError(formatRedirectRefusedMessage(response.status, url, response.headers), 'GITHUB_REDIRECT_REFUSED', { statusCode: response.status })
     }
     if (response.status < 200 || response.status >= 300) {
+      if (cacheable && cached !== undefined && (response.status === 401 || response.status === 404 || response.status === 410)) {
+        this.etagCache.delete(cacheKey)
+      }
       const errorText = await readErrorBodySnippet(response, GITHUB_ERROR_BODY_MAX_BYTES, url, callerSignal)
-      throw httpError(response.status, parseErrorBodySnippet(errorText), response.headers)
+      const err = httpError(response.status, parseErrorBodySnippet(errorText), response.headers)
+      if (cacheable && cached !== undefined && response.status === 403 && err.code !== 'GITHUB_RATE_LIMITED') {
+        this.etagCache.delete(cacheKey)
+      }
+      throw err
     }
     const { text: rawText, bytes: rawBytes } = await readResponseTextWithLimit(response, GITHUB_JSON_RESPONSE_MAX_BYTES, url, callerSignal)
     let body: unknown

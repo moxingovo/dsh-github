@@ -499,9 +499,9 @@ export function parseErrorBodySnippet(rawText: string): unknown {
   }
 }
 
-function hasBinaryNulByte(bytes: Uint8Array, limit = BINARY_PROBE_BYTES): boolean {
+function hasBinaryNulByte(bytes: Uint8Array, limit = BINARY_PROBE_BYTES, start = 0): boolean {
   const probeLen = Math.min(bytes.length, limit)
-  for (let i = 0; i < probeLen; i++) {
+  for (let i = start; i < probeLen; i++) {
     if (bytes[i] === 0) return true
   }
   return false
@@ -558,12 +558,14 @@ export async function readRawFileResponse(
   url: URL,
   callerSignal?: AbortSignal,
 ): Promise<{ readonly isBinary: boolean; readonly bytes: Uint8Array; readonly reportedSize?: number }> {
+  const contentEncoding = response.headers.get('content-encoding')?.trim().toLowerCase()
+  const isUnencoded = contentEncoding === undefined || contentEncoding.length === 0 || contentEncoding === 'identity'
   const rawLen = response.headers.get('content-length')
   let reportedSize: number | undefined
   if (rawLen !== null && rawLen.trim().length > 0) {
     const declaredLen = Number(rawLen)
     if (Number.isFinite(declaredLen) && declaredLen >= 0) {
-      reportedSize = declaredLen
+      if (isUnencoded) reportedSize = declaredLen
       if (declaredLen > maxBytes) {
         void response.body?.cancel().catch(() => undefined)
         throw new GithubError('github file exceeds raw download ceiling (' + String(Math.round(maxBytes / 1024 / 1024)) + ' MB)', 'GITHUB_FILE_TOO_LARGE')
@@ -577,6 +579,7 @@ export async function readRawFileResponse(
   const chunks: Uint8Array[] = []
   const probe = new Uint8Array(BINARY_PROBE_BYTES)
   let probeFilled = 0
+  let probeScanned = 0
   let probeChecked = false
   let mayBeUtf16 = false
   let received = 0
@@ -606,10 +609,13 @@ export async function readRawFileResponse(
         probeFilled += copyLen
       }
       if (!probeChecked && probeFilled >= 4) {
-        mayBeUtf16 = hasUtf16BomPrefix(probe, probeFilled) !== undefined
-        if (!mayBeUtf16 && hasBinaryNulByte(probe, probeFilled)) {
+        if (probeScanned === 0) {
+          mayBeUtf16 = hasUtf16BomPrefix(probe, probeFilled) !== undefined
+        }
+        if (!mayBeUtf16 && hasBinaryNulByte(probe, probeFilled, probeScanned)) {
           return { isBinary: true, bytes: new Uint8Array(0), ...(reportedSize === undefined ? {} : { reportedSize }) }
         }
+        probeScanned = probeFilled
         if (probeFilled >= BINARY_PROBE_BYTES) probeChecked = true
       }
       chunks.push(value)

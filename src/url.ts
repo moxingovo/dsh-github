@@ -35,7 +35,7 @@ const BINARY_EXTENSIONS: ReadonlySet<string> = new Set([
 
 /** Validate a positive integer parameter with an optional ceiling. */
 export function assertPositiveInt(value: number, label: string, max?: number): number {
-  if (!Number.isInteger(value) || value < 1) {
+  if (!Number.isSafeInteger(value) || value < 1) {
     throw new GithubError('github ' + label + ' must be a positive integer', 'GITHUB_BAD_REQUEST')
   }
   if (max !== undefined && value > max) {
@@ -218,7 +218,7 @@ export function inferWebOriginFromBaseUrl(baseUrl: string): string {
     if (host === 'api.github.com' || parsed.pathname.toLowerCase().includes('api.github.com')) {
       return 'https://github.com'
     }
-    if (host.startsWith('api.') && host.length > 4) {
+    if (host.startsWith('api.') && host.slice(4).includes('.')) {
       const portPart = parsed.port.length > 0 ? ':' + parsed.port : ''
       return parsed.protocol + '//' + host.slice(4) + portPart
     }
@@ -270,7 +270,11 @@ export function parseGithubUrl(rawUrl: string, options: ParseGithubUrlOptions = 
     }
   }
   if (!allowedHosts.has(host)) {
-    throw new GithubError('github url host "' + parsed.hostname + '" is not allowed (expected github.com)', 'GITHUB_BAD_REQUEST')
+    const listedHosts = [...allowedHosts].filter(h => h !== 'www.github.com')
+    throw new GithubError(
+      'github url host "' + parsed.hostname + '" is not allowed (allowed: ' + listedHosts.join(', ') + '; configure allowedUrlHosts for GitHub Enterprise)',
+      'GITHUB_BAD_REQUEST',
+    )
   }
   const segments = parsed.pathname.split('/').filter(seg => seg.length > 0).map(seg => {
     try {

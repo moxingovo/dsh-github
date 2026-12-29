@@ -1,9 +1,10 @@
-/** dsh-github v0.4.0 plugin tests against the published @deepseek-ai peer deps. */
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+/** dsh-github v0.4.1 plugin tests against the published @deepseek-ai peer deps. */
+import { execFileSync } from 'node:child_process'
+import { chmodSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
-import ToolRuntime, { defineTool } from '@deepseek-ai/dsh-tools'
+import ToolRuntime, { ToolArgsError, defineTool } from '@deepseek-ai/dsh-tools'
 import type { ToolDefinition, ToolRegistry } from '@deepseek-ai/dsh-tools'
 import { NativeToolRegistry } from '@deepseek-ai/dsh-tools/pipeline'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
@@ -67,6 +68,7 @@ import {
   parseIssuePrArgs,
   parseRepoArgs,
   parseSearchArgs,
+  rethrowGithubToolError,
   safeSlice,
   sanitizeUntrustedText,
   toolNameForKind,
@@ -1120,6 +1122,7 @@ describe('security hardening, ETag LRU, streaming limits, and URL parsing', () =
     await lruProvider.repo({ owner: 'o', repo: 'r1' }) // evicted by r2 or still present? r1 was older than r3 -> evicted!
     expect(seenIfNoneMatch[2]).toBe('"e-r1"')
     expect(seenIfNoneMatch[4]).toBeUndefined()
+    expect(seenIfNoneMatch[5]).toBeUndefined()
 
     // Stale invalidation when resource grows >2 MiB or omits ETag on 200.
     seenIfNoneMatch.length = 0
@@ -1505,6 +1508,498 @@ describe('security hardening, ETag LRU, streaming limits, and URL parsing', () =
     expect(sanitizedPr).toContain('Branches: feat/spoof (1111111) -> main (2222222)')
     expect(sanitizedPr).not.toMatch(/[\u202E\u200B\uFEFF]/)
   })
+
+  it('derives default tool timeoutMs above requestTimeoutMs without Schemastery override race', async () => {
+    // Config schema must leave timeoutMs undefined when omitted so apply() can track requestTimeoutMs.
+    expect(plugin.Config({}).timeoutMs).toBeUndefined()
+    expect(plugin.Config({ requestTimeoutMs: 60_000 }).timeoutMs).toBeUndefined()
+    expect(plugin.Config({ timeoutMs: 45_000 }).timeoutMs).toBe(45_000)
+
+    const ctxDefault = await createTestContext()
+    await ctxDefault.plugin(plugin, {}).await()
+    for (const tool of ctxDefault.tools.getAll()) {
+      expect(tool.timeoutMs).toBe(plugin.DEFAULT_GITHUB_TOOL_TIMEOUT_MS)
+      expect(tool.timeoutMs).toBeGreaterThan(plugin.GITHUB_DEFAULT_REQUEST_TIMEOUT_MS)
+    }
+
+    const ctxExtended = await createTestContext()
+    await ctxExtended.plugin(plugin, { requestTimeoutMs: 60_000 }).await()
+    for (const tool of ctxExtended.tools.getAll()) {
+      expect(tool.timeoutMs).toBe(62_000)
+    }
+
+    const ctxExplicit = await createTestContext()
+    await ctxExplicit.plugin(plugin, { requestTimeoutMs: 60_000, timeoutMs: 15_000 }).await()
+    for (const tool of ctxExplicit.tools.getAll()) {
+      expect(tool.timeoutMs).toBe(15_000)
+    }
+
+    // Internal requestTimeoutMs fires deterministically before tool timeoutMs -> structured GITHUB_REQUEST_FAILED.
+    vi.spyOn(globalThis, 'fetch').mockImplementation((_input, init) => new Promise((_resolve, reject) => {
+      const sig = init?.signal as AbortSignal | undefined
+      sig?.addEventListener('abort', () => reject(sig.reason), { once: true })
+    }))
+    const ctxTimeout = await createTestContext()
+    await ctxTimeout.plugin(plugin, { requestTimeoutMs: 40 }).await()
+    const res = await ctxTimeout.tools.execute({
+      signal: new AbortController().signal,
+      calls: [{ type: 'tool-call', id: 'to-1' as never, name: 'github_repo', arguments: JSON.stringify({ kind: 'repo', owner: 'o', repo: 'r' }) }],
+    })
+    expect(res.results[0]?.result.isError).toBe(true)
+    expect(res.results[0]?.result.error?.info).toMatchObject({ code: 'GITHUB_REQUEST_FAILED' })
+  })
+
+  it('enforces strict <= 512 character budgets on comments, review comments, commits, and dir formatters', () => {
+    const longOwner = 'organization-name-very-long-example'
+    const longRepo = 'repository-name-with-many-segments-example'
+
+    const issueComments = formatIssueCommentsOutput(mapIssueCommentsData([
+      {
+        id: 1,
+        user: { login: 'alice-long-handle' },
+        body: '```ts\n' + 'const line = "hello world";\n'.repeat(40) + '```',
+        html_url: 'https://github.com/' + longOwner + '/' + longRepo + '/issues/42#issuecomment-1',
+        created_at: '2026-12-20T00:00:00Z',
+        updated_at: '2026-12-20T00:00:00Z',
+      },
+      {
+        id: 2,
+        user: { login: 'bob' },
+        body: 'second comment',
+        html_url: 'https://github.com/' + longOwner + '/' + longRepo + '/issues/42#issuecomment-2',
+        created_at: '2026-12-21T00:00:00Z',
+        updated_at: '2026-12-21T00:00:00Z',
+      },
+    ], longOwner, longRepo, 42, 1, 20, new Headers({ link: '<https://api.github.com/next?page=2>; rel="next"' })), 512)
+    expect(issueComments.length).toBeLessThanOrEqual(512)
+    expect(issueComments).toContain('pass page: 2 to continue.')
+    expect((issueComments.match(/```/g) ?? []).length % 2).toBe(0)
+
+    const prReviewComments = formatPrReviewCommentsOutput(mapPrReviewCommentsData([
+      {
+        id: 10,
+        user: { login: 'reviewer-name' },
+        body: 'Please refactor this block:\n```ts\n' + 'x = 1;\n'.repeat(50) + '```',
+        path: 'packages/core/src/very/deep/nested/module/index.ts',
+        line: 88,
+        commit_id: 'abcdef1',
+        diff_hunk: '@@ -1,5 +1,5 @@\n' + '+const a = 1;\n'.repeat(10),
+        html_url: 'https://github.com/' + longOwner + '/' + longRepo + '/pull/99#discussion_r10',
+        created_at: '2026-12-20T00:00:00Z',
+        updated_at: '2026-12-20T00:00:00Z',
+      },
+      {
+        id: 11,
+        user: { login: 'reviewer-2' },
+        body: 'follow-up',
+        path: 'src/b.ts',
+        line: 12,
+        commit_id: 'abcdef1',
+        diff_hunk: '',
+        html_url: 'https://github.com/' + longOwner + '/' + longRepo + '/pull/99#discussion_r11',
+        created_at: '2026-12-20T00:00:00Z',
+        updated_at: '2026-12-20T00:00:00Z',
+      },
+    ], longOwner, longRepo, 99, 1, 20, new Headers({ link: '<https://api.github.com/next?page=2>; rel="next"' })), 512)
+    expect(prReviewComments.length).toBeLessThanOrEqual(512)
+    expect(prReviewComments).toContain('pass page: 2 to continue.')
+
+    // Standard-length repo ensures truncation actually slices inside the fenced diff/body block and closes fences cleanly.
+    const fencedReviewComments = formatPrReviewCommentsOutput(mapPrReviewCommentsData([
+      {
+        id: 12,
+        user: { login: 'dev' },
+        body: 'Check:\n```ts\n' + 'const v = 1;\n'.repeat(40) + '```',
+        path: 'src/a.ts',
+        line: 5,
+        commit_id: 'abcdef1',
+        diff_hunk: '@@ -1,2 +1,2 @@\n+const v = 1;',
+        html_url: 'https://github.com/o/r/pull/9#discussion_r12',
+        created_at: '2026-12-20T00:00:00Z',
+        updated_at: '2026-12-20T00:00:00Z',
+      },
+    ], 'o', 'r', 9, 1, 20, new Headers({ link: '<https://api.github.com/next?page=2>; rel="next"' })), 512)
+    expect(fencedReviewComments.length).toBeLessThanOrEqual(512)
+    expect(fencedReviewComments).toContain('```')
+    expect((fencedReviewComments.match(/```/g) ?? []).length % 2).toBe(0)
+
+    // formatCommitDetailOutput closes unclosed Markdown code fences inside truncated commit messages so later diffs stay intact.
+    const fencedCommitDetail = formatCommitDetailOutput(mapCommitDetailData({
+      sha: 'abcdef1234567890',
+      html_url: 'https://github.com/o/r/commit/abcdef1234567890',
+      commit: { message: 'squash merge\n\n```ts\n' + 'const x = 1;\n'.repeat(30) + '```' },
+      files: [{ filename: 'src/a.ts', status: 'modified', additions: 1, deletions: 0, changes: 1, patch: '@@ -1 +1 @@\n+ok' }],
+    }), 512)
+    expect(fencedCommitDetail.length).toBeLessThanOrEqual(512)
+    expect((fencedCommitDetail.match(/```/g) ?? []).length % 2).toBe(0)
+
+    // Empty-page branches of formatPrFilesOutput and formatReleasesOutput also respect <= 512 budget.
+    const extremeOwner = 'o'.repeat(260)
+    const extremeRepo = 'r'.repeat(260)
+    expect(formatPrFilesOutput(mapPrFilesData([], extremeOwner, extremeRepo, 1, 1, 20), 512).length).toBeLessThanOrEqual(512)
+    expect(formatReleasesOutput(mapReleasesData([], extremeOwner, extremeRepo, 1, 10), 512).length).toBeLessThanOrEqual(512)
+
+    const commitsOut = formatCommitsOutput(mapCommitsData([
+      {
+        sha: 'abcdef1234567890abcdef1234567890abcdef12',
+        commit: { message: 'feat: ' + 'very long commit subject '.repeat(10), author: { name: 'developer-name', date: '2026-12-20T12:00:00Z' } },
+        html_url: 'https://github.com/' + longOwner + '/' + longRepo + '/commit/abcdef1234567890abcdef1234567890abcdef12',
+      },
+      {
+        sha: '1234567890abcdef1234567890abcdef12345678',
+        commit: { message: 'fix: second', author: { name: 'dev2', date: '2026-12-19T12:00:00Z' } },
+        html_url: 'https://github.com/' + longOwner + '/' + longRepo + '/commit/1234567890abcdef1234567890abcdef12345678',
+      },
+    ], longOwner, longRepo, 1, 20, new Headers({ link: '<https://api.github.com/next?page=2>; rel="next"' }), 'feature/long-branch-name', 'packages/deeply/nested/subsystem/file.ts'), 512)
+    expect(commitsOut.length).toBeLessThanOrEqual(512)
+    expect(commitsOut).toContain('pass page: 2 to continue.')
+
+    const dirOut = formatDirOutput({
+      path: 'packages/deep/directory/name',
+      htmlUrl: 'https://github.com/' + longOwner + '/' + longRepo + '/tree/main/packages/deep/directory/name',
+      entries: Array.from({ length: 20 }, (_, i) => ({
+        name: 'very-long-entry-name-segment-' + String(i) + '.ts',
+        path: 'packages/deep/directory/name/very-long-entry-name-segment-' + String(i) + '.ts',
+        type: 'file',
+        size: 1024,
+        htmlUrl: 'https://github.com/o/r/blob/main/f' + String(i),
+      })),
+    }, 512)
+    expect(dirOut.length).toBeLessThanOrEqual(512)
+    expect(dirOut).toContain('entries omitted due to character limit')
+  })
+
+  it('preserves authoritative size on raw binary fallbacks, avoids misleading 0 bytes, and scans small chunks linearly', async () => {
+    // 1) 403 too_large chunked binary (no Content-Length) -> size 0, rendered without misleading "0 bytes".
+    let cancelled = false
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (_input, init) => {
+      const accept = ((init?.headers as Record<string, string>)?.accept) ?? ''
+      if (accept === 'application/vnd.github.raw+json') {
+        let step = 0
+        const chunks = [
+          new Uint8Array([0x89, 0x50]),
+          new Uint8Array([0x4e, 0x47]),
+          new Uint8Array([0x0d, 0x0a]),
+          new Uint8Array([0x1a, 0x0a, 0x00, 0x01]),
+          new Uint8Array(4096),
+        ]
+        const stream = new ReadableStream<Uint8Array>({
+          pull(controller) {
+            if (step < chunks.length) {
+              controller.enqueue(chunks[step++]!)
+            } else {
+              controller.close()
+            }
+          },
+          cancel() { cancelled = true },
+        })
+        return new Response(stream, { status: 200 })
+      }
+      return jsonResponse({ message: 'too large', errors: [{ code: 'too_large' }] }, { status: 403 })
+    })
+    const chunkedBin = await new GithubApiProvider().file({ owner: 'o', repo: 'r', path: 'big.png' })
+    expect(chunkedBin.entryType).toBe('file')
+    if (chunkedBin.entryType === 'file') {
+      expect(chunkedBin.isBinary).toBe(true)
+      expect(chunkedBin.size).toBe(0)
+      const rendered = formatFileOutput(githubFileOutput(chunkedBin, 1000))
+      expect(rendered).toContain('File big.png (binary file — content omitted)')
+      expect(rendered).not.toContain('0 bytes')
+    }
+    expect(cancelled).toBe(true)
+
+    // 2) 403 too_large with Content-Encoding: gzip must ignore compressed Content-Length as reportedSize.
+    vi.restoreAllMocks()
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (_input, init) => {
+      const accept = ((init?.headers as Record<string, string>)?.accept) ?? ''
+      if (accept === 'application/vnd.github.raw+json') {
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new Uint8Array([0x50, 0x4b, 0x03, 0x04, 0x00, 0x01]))
+            controller.close()
+          },
+        })
+        return new Response(stream, { status: 200, headers: { 'content-encoding': 'gzip', 'content-length': '4096' } })
+      }
+      return jsonResponse({ message: 'too large', errors: [{ code: 'too_large' }] }, { status: 403 })
+    })
+    const gzipBin = await new GithubApiProvider().file({ owner: 'o', repo: 'r', path: 'archive.zip' })
+    expect(gzipBin.entryType).toBe('file')
+    if (gzipBin.entryType === 'file') {
+      expect(gzipBin.isBinary).toBe(true)
+      expect(gzipBin.size).toBe(0)
+    }
+
+    // 3) 200 without inline base64 must keep authoritative record.size rather than overwriting with Content-Length.
+    vi.restoreAllMocks()
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (_input, init) => {
+      const accept = ((init?.headers as Record<string, string>)?.accept) ?? ''
+      if (accept === 'application/vnd.github.raw+json') {
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x00, 0x00]))
+            controller.close()
+          },
+        })
+        return new Response(stream, { status: 200, headers: { 'content-length': '900000' } })
+      }
+      return jsonResponse({ type: 'file', path: 'asset.bin', size: 2_500_000, encoding: 'none', content: '', html_url: 'https://github.com/o/r/blob/main/asset.bin' })
+    })
+    const metaBin = await new GithubApiProvider().file({ owner: 'o', repo: 'r', path: 'asset.bin' })
+    expect(metaBin.entryType).toBe('file')
+    if (metaBin.entryType === 'file') {
+      expect(metaBin.isBinary).toBe(true)
+      expect(metaBin.size).toBe(2_500_000)
+      expect(formatFileOutput(githubFileOutput(metaBin, 1000))).toContain('(2500000 bytes, binary file — content omitted)')
+    }
+  })
+
+  it('invalidates ETag cache entries on 3xx, 401, 403, 404, and 410 responses', async () => {
+    for (const status of [301, 401, 403, 404, 410] as const) {
+      vi.restoreAllMocks()
+      const seenInm: Array<string | undefined> = []
+      let step = 0
+      vi.spyOn(globalThis, 'fetch').mockImplementation(async (_input, init) => {
+        seenInm.push((init?.headers as Record<string, string>)['if-none-match'])
+        step++
+        if (step === 1) {
+          return jsonResponse({ full_name: 'o/r' }, { headers: { etag: '"e-v1"' } })
+        }
+        if (step === 2) {
+          if (status === 301) {
+            return new Response(null, { status: 301, headers: { location: 'https://api.github.com/repos/o/renamed' } })
+          }
+          return jsonResponse({ message: 'denied or gone' }, { status })
+        }
+        return jsonResponse({ full_name: 'o/r' }, { headers: { etag: '"e-v2"' } })
+      })
+      const provider = new GithubApiProvider()
+      await provider.repo({ owner: 'o', repo: 'r' })
+      await expect(provider.repo({ owner: 'o', repo: 'r' })).rejects.toBeInstanceOf(GithubError)
+      await provider.repo({ owner: 'o', repo: 'r' })
+      expect(seenInm).toEqual([undefined, '"e-v1"', undefined])
+    }
+
+    // 403 rate-limit (GITHUB_RATE_LIMITED) must preserve cached ETag just like 429 so recovery hits 304.
+    vi.restoreAllMocks()
+    const rateInm: Array<string | undefined> = []
+    let rateStep = 0
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (_input, init) => {
+      rateInm.push((init?.headers as Record<string, string>)['if-none-match'])
+      rateStep++
+      if (rateStep === 1) return jsonResponse({ full_name: 'o/r' }, { headers: { etag: '"e-rl"' } })
+      if (rateStep === 2) {
+        return jsonResponse(
+          { message: 'API rate limit exceeded' },
+          { status: 403, headers: { 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': '1900000000' } },
+        )
+      }
+      return new Response(null, { status: 304 })
+    })
+    const rlProvider = new GithubApiProvider()
+    await rlProvider.repo({ owner: 'o', repo: 'r' })
+    await expect(rlProvider.repo({ owner: 'o', repo: 'r' })).rejects.toMatchObject({ code: 'GITHUB_RATE_LIMITED', statusCode: 403 })
+    await rlProvider.repo({ owner: 'o', repo: 'r' })
+    expect(rateInm).toEqual([undefined, '"e-rl"', '"e-rl"'])
+  })
+
+  it('skips submodule entries when sampling directory origin and handles URL override, safe integers, origin inference, and token sources', async () => {
+    // Submodule pointing to external host must not poison GHE directory origin.
+    const dir = mapContentData([
+      { name: 'ext-sub', path: 'ext-sub', type: 'submodule', size: 0, html_url: 'https://github.com/external/sub/tree/abc' },
+      { name: 'index.ts', path: 'index.ts', type: 'file', size: 42, html_url: 'https://ghe.example.com/o/r/blob/main/index.ts' },
+      { name: 'missing-url.ts', path: 'missing-url.ts', type: 'file', size: 10 },
+    ], 'o', 'r', '', 'main', 'https://ghe.example.com')
+    expect(dir.entryType).toBe('dir')
+    if (dir.entryType === 'dir') {
+      expect(dir.htmlUrl).toBe('https://ghe.example.com/o/r/tree/main')
+      expect(dir.entries[2]?.htmlUrl).toBe('https://ghe.example.com/o/r/blob/main/missing-url.ts')
+    }
+
+    // URL override cleanup for file path/ref change, slash-branch dir/tree/commits ref override, and repo switch.
+    const fileOverride = parseRepoArgs({ url: 'https://github.com/o/r/blob/main/a.ts#L10-L25', path: 'b.ts' })
+    expect(fileOverride).toEqual({ kind: 'file', owner: 'o', repo: 'r', ref: 'main', path: 'b.ts' })
+    const fileSamePath = parseRepoArgs({ url: 'https://github.com/o/r/blob/main/a.ts#L10-L25', path: 'a.ts' })
+    expect(fileSamePath).toMatchObject({ startLine: 10, endLine: 25 })
+    const fileBranchSwitch = parseRepoArgs({ url: 'https://github.com/o/r/blob/main/a.ts#L10-L25', ref: 'v2' })
+    expect(fileBranchSwitch).toEqual({ kind: 'file', owner: 'o', repo: 'r', ref: 'v2', path: 'a.ts' })
+
+    const dirSlashRef = parseRepoArgs({ url: 'https://github.com/o/r/tree/feat/cache', ref: 'feat/cache' })
+    expect(dirSlashRef).toEqual({ kind: 'dir', owner: 'o', repo: 'r', ref: 'feat/cache', path: '' })
+    const treeSlashRef = parseRepoArgs({ url: 'https://github.com/o/r/tree/feat/cache', kind: 'tree', ref: 'feat/cache' })
+    expect(treeSlashRef).toEqual({ kind: 'tree', owner: 'o', repo: 'r', ref: 'feat/cache' })
+    const repoSwitch = parseRepoArgs({ url: 'https://github.com/a/b/tree/v1/src', owner: 'c', repo: 'd' })
+    expect(repoSwitch).toEqual({ kind: 'dir', owner: 'c', repo: 'd', path: '' })
+    const releaseRepoSwitch = parseRepoArgs({ url: 'https://github.com/a/b/releases/tag/v1.0.0', owner: 'c', repo: 'd' })
+    expect(releaseRepoSwitch).toEqual({ kind: 'release', owner: 'c', repo: 'd' })
+
+    const commitsSlashRef = parseGitArgs({ url: 'https://github.com/o/r/commits/feat/cache', ref: 'feat/cache' })
+    expect(commitsSlashRef).toEqual({ kind: 'commits', owner: 'o', repo: 'r', ref: 'feat/cache', page: 1, perPage: 20 })
+    const commitsExplicitPath = parseGitArgs({ url: 'https://github.com/o/r/commits/feat/cache', ref: 'feat/cache', path: 'src' })
+    expect(commitsExplicitPath).toMatchObject({ ref: 'feat/cache', path: 'src' })
+
+    // Unsafe integers (e.g. 1e25) must be rejected across all numeric inputs.
+    expect(() => parseSearchArgs({ query: 'ts', page: 1e25 }, 30)).toThrow(GithubError)
+    expect(() => parseRepoArgs({ kind: 'file', owner: 'o', repo: 'r', path: 'a.ts', startLine: 1e25 })).toThrow(GithubError)
+    expect(() => parseIssuePrArgs({ kind: 'issue', owner: 'o', repo: 'r', number: 1e25 })).toThrow(GithubError)
+    expect(() => parseGitArgs({ kind: 'commits', owner: 'o', repo: 'r', page: 1e25 })).toThrow(GithubError)
+    await expect(new GithubApiProvider().issue({ owner: 'o', repo: 'r', number: 1e25 })).rejects.toMatchObject({ code: 'GITHUB_BAD_REQUEST' })
+
+    // parseGithubUrl disallowed host message lists configured allowedUrlHosts and hints configuration.
+    expect(() => parseGithubUrl('https://evil.example/o/r', { allowedHosts: ['ghe.example.com'] })).toThrow(/ghe\.example\.com.*allowedUrlHosts/)
+
+    // inferWebOriginFromBaseUrl must not strip api. from two-label hosts like api.local.
+    expect(inferWebOriginFromBaseUrl('https://api.local')).toBe('https://api.local')
+    expect(inferWebOriginFromBaseUrl('https://api.ghe.example.com:8443')).toBe('https://ghe.example.com:8443')
+
+    // Valid & invalid env / ctx.credentials tokens work without ctx.credentials mounted and surface real source names.
+    const envKey = 'DSH_GITHUB_TEST_BAD_TOK'
+    const prevEnv = process.env[envKey]
+    try {
+      const seenAuths: Array<string | undefined> = []
+      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_input, init) => {
+        seenAuths.push((init?.headers as Record<string, string>).authorization)
+        return jsonResponse({ full_name: 'o/r', html_url: 'https://github.com/o/r' })
+      })
+
+      // Regression: process.env token must work on a Cordis Context that has NOT mounted ctx.credentials.
+      process.env[envKey] = 'ghp_valid_env_without_creds'
+      const ctxEnvValid = await createTestContext()
+      await ctxEnvValid.plugin(plugin, { tokenEnv: envKey }).await()
+      const validRes = await ctxEnvValid.tools.execute({
+        signal: new AbortController().signal,
+        calls: [{ type: 'tool-call', id: 'tok-env-ok' as never, name: 'github_repo', arguments: JSON.stringify({ kind: 'repo', owner: 'o', repo: 'r' }) }],
+      })
+      expect(validRes.results[0]?.result.isError).toBe(false)
+      expect(seenAuths).toEqual(['Bearer ghp_valid_env_without_creds'])
+
+      fetchSpy.mockClear()
+      process.env[envKey] = 'ghp_invalid token'
+      const ctxEnv = await createTestContext()
+      await ctxEnv.plugin(plugin, { tokenEnv: envKey }).await()
+      const envRes = await ctxEnv.tools.execute({
+        signal: new AbortController().signal,
+        calls: [{ type: 'tool-call', id: 'tok-env' as never, name: 'github_repo', arguments: JSON.stringify({ kind: 'repo', owner: 'o', repo: 'r' }) }],
+      })
+      expect(fetchSpy).not.toHaveBeenCalled()
+      expect(envRes.results[0]?.result.isError).toBe(true)
+      expect(envRes.results[0]?.result.error?.message).toContain('environment variable ' + envKey)
+      expect(envRes.results[0]?.result.error?.message).not.toContain('tokenResolver')
+
+      const ctxCred = await createTestContext()
+      ctxCred.provide('credentials' as never)
+      ctxCred.set('credentials' as never, {
+        resolve: async (ref: string) => (ref === envKey ? { value: 'ghp_bad\ntoken' } : undefined),
+      } as never)
+      await ctxCred.plugin(plugin, { tokenEnv: envKey }).await()
+      const credRes = await ctxCred.tools.execute({
+        signal: new AbortController().signal,
+        calls: [{ type: 'tool-call', id: 'tok-cred' as never, name: 'github_repo', arguments: JSON.stringify({ kind: 'repo', owner: 'o', repo: 'r' }) }],
+      })
+      expect(fetchSpy).not.toHaveBeenCalled()
+      expect(credRes.results[0]?.result.isError).toBe(true)
+      expect(credRes.results[0]?.result.error?.message).toContain('ctx.credentials(' + envKey + ')')
+      expect(credRes.results[0]?.result.error?.message).not.toContain('tokenResolver')
+    } finally {
+      if (prevEnv === undefined) delete process.env[envKey]
+      else process.env[envKey] = prevEnv
+    }
+  })
+
+  it('covers presentCall titles, rethrowGithubToolError fallback, shared two-hop file deadline, and POSIX tokenFile guards', async () => {
+    // 1) presentCall includes key locators across github_repo / github_issue_pr / github_git.
+    const ctx = await createTestContext()
+    await ctx.plugin(plugin, {}).await()
+    const byName = new Map(ctx.tools.getAll().map(t => [t.name, t]))
+    expect(byName.get('github_repo')?.presentCall?.({ kind: 'file', owner: 'o', repo: 'r', path: 'src/index.ts' } as never)?.title).toBe('file o/r:src/index.ts')
+    expect(byName.get('github_repo')?.presentCall?.({ kind: 'release', owner: 'o', repo: 'r', tag: 'v0.4.0' } as never)?.title).toBe('release o/r@v0.4.0')
+    expect(byName.get('github_issue_pr')?.presentCall?.({ kind: 'pr', owner: 'o', repo: 'r', number: 42 } as never)?.title).toBe('pr o/r#42')
+    expect(byName.get('github_git')?.presentCall?.({ kind: 'compare', owner: 'o', repo: 'r', base: 'v1', head: 'v2' } as never)?.title).toBe('compare o/r v1...v2')
+    expect(byName.get('github_git')?.presentCall?.({ kind: 'commit', owner: 'o', repo: 'r', ref: 'abc1234' } as never)?.title).toBe('commit o/r@abc1234')
+
+    // 2) rethrowGithubToolError falls back cleanly to GithubError if host HarnessError constructor throws.
+    const origProto = Object.getPrototypeOf(ToolArgsError)
+    class BrokenHarnessCtor extends Error {
+      constructor() {
+        super('broken')
+        throw new TypeError('signature drift')
+      }
+    }
+    Object.setPrototypeOf(ToolArgsError, BrokenHarnessCtor)
+    try {
+      let caught: unknown
+      try {
+        rethrowGithubToolError(new GithubError('boom', 'GITHUB_NOT_FOUND', { statusCode: 404 }))
+      } catch (err) {
+        caught = err
+      }
+      expect(caught).toBeInstanceOf(GithubError)
+      expect(caught).toMatchObject({ code: 'GITHUB_NOT_FOUND', statusCode: 404, message: '[GITHUB_NOT_FOUND] boom' })
+    } finally {
+      Object.setPrototypeOf(ToolArgsError, origProto)
+    }
+
+    // 3) file() shares one operation deadline across /contents (403 too_large) + raw fallback hop.
+    vi.restoreAllMocks()
+    let hop = 0
+    vi.spyOn(globalThis, 'fetch').mockImplementation((_input, init) => {
+      hop++
+      const sig = init?.signal as AbortSignal | undefined
+      if (hop === 1) {
+        return new Promise((resolve, reject) => {
+          const t = setTimeout(() => resolve(jsonResponse({ message: 'too large', errors: [{ code: 'too_large' }] }, { status: 403 })), 110)
+          sig?.addEventListener('abort', () => { clearTimeout(t); reject(sig.reason) }, { once: true })
+        })
+      }
+      return new Promise((resolve, reject) => {
+        const t = setTimeout(() => resolve(new Response('late text', { status: 200 })), 170)
+        sig?.addEventListener('abort', () => { clearTimeout(t); reject(sig.reason) }, { once: true })
+      })
+    })
+    // 110ms + 170ms = 280ms > shared 220ms budget (even though each hop alone is < 220ms).
+    await expect(
+      new GithubApiProvider({ requestTimeoutMs: 220 }).file({ owner: 'o', repo: 'r', path: 'big.txt' }),
+    ).rejects.toMatchObject({ code: 'GITHUB_REQUEST_FAILED' })
+    expect(hop).toBe(2)
+
+    // 4) POSIX-only tokenFile guards: non-regular FIFO and unreadable (EACCES) fail closed.
+    if (process.platform !== 'win32') {
+      const dir = mkdtempSync(join(tmpdir(), 'dsh-github-posix-'))
+      try {
+        const fifoPath = join(dir, 'token.fifo')
+        execFileSync('mkfifo', [fifoPath])
+        await expect(
+          new GithubApiProvider({ tokenFile: fifoPath }).repo({ owner: 'o', repo: 'r' }),
+        ).rejects.toMatchObject({ code: 'GITHUB_BAD_REQUEST' })
+
+        if (typeof process.getuid === 'function' && process.getuid() !== 0) {
+          const lockedFile = join(dir, 'locked.txt')
+          writeFileSync(lockedFile, 'ghp_secret', 'utf8')
+          chmodSync(lockedFile, 0o000)
+          await expect(
+            new GithubApiProvider({ tokenFile: lockedFile }).repo({ owner: 'o', repo: 'r' }),
+          ).rejects.toMatchObject({ code: 'GITHUB_BAD_REQUEST' })
+        }
+      } finally {
+        rmSync(dir, { recursive: true, force: true })
+      }
+    }
+  })
+})
+
+describe('compiled lib/index.js smoke test', () => {
+  it('loads built lib/index.js and registers all four tools in a Cordis Context', async () => {
+    const dist = await import('../lib/index.js')
+    expect(dist.name).toBe('dsh-plugin-github')
+    expect(dist.DEFAULT_GITHUB_TOOL_TIMEOUT_MS).toBe(32_000)
+    expect(typeof dist.apply).toBe('function')
+    expect(typeof dist.GithubApiProvider).toBe('function')
+    expect(typeof dist.GithubError).toBe('function')
+
+    const ctx = await createTestContext()
+    await ctx.plugin(dist, {}).await()
+    expect(ctx.tools.getAll().map(t => t.name)).toEqual(['github_search', 'github_repo', 'github_issue_pr', 'github_git'])
+  })
 })
 
 describe('packaging, declarations, workflows, and docs drift guards', () => {
@@ -1542,7 +2037,9 @@ describe('packaging, declarations, workflows, and docs drift guards', () => {
     expect(pkg.engines?.dsh).toBe('>=0.1.6-0 <0.5.0-0')
     expect(pkg.engines?.node).toBe('>=22.0.0')
     const prepublishOnly = pkg.scripts.prepublishOnly ?? ''
+    expect(pkg.scripts.build ?? '').toContain("rmSync('lib'")
     expect(prepublishOnly).toContain('npm run typecheck')
+    expect(prepublishOnly).toContain('npm run typecheck:dist')
     expect(prepublishOnly).toContain('npm test')
     expect(prepublishOnly).toContain('npm run build')
     expect(prepublishOnly.indexOf('npm run build')).toBeLessThan(prepublishOnly.indexOf('npm test'))
@@ -1560,13 +2057,20 @@ describe('packaging, declarations, workflows, and docs drift guards', () => {
       expect(content).not.toMatch(/(?:from|import)\s*\(?\s*['"]\.\.?\/[^'"]+?(?<!\.d)\.ts['"]/)
     }
 
-    // CI & Release workflows must both guard lib/ drift and version consistency.
+    // CI & Release workflows must both run build before test, verify NodeNext .d.ts, and guard lib/ drift.
     expect(ciYml).toContain('node-version: [22, 24]')
+    expect(ciYml).toContain('npm run typecheck:dist')
+    expect(ciYml.indexOf('npm run build')).toBeLessThan(ciYml.indexOf('npm test'))
     expect(ciYml).toContain('git diff --exit-code -- lib/')
     expect(ciYml).toContain('git status --porcelain -- lib/')
+    expect(releaseYml).toContain('npm run typecheck:dist')
+    expect(releaseYml.indexOf('npm run build')).toBeLessThan(releaseYml.indexOf('npm test'))
     expect(releaseYml).toContain('git diff --exit-code -- lib/')
     expect(releaseYml).toContain('git status --porcelain -- lib/')
     expect(releaseYml).toContain("require('./package.json').version")
+    expect(releaseYml).not.toContain('gh release delete')
+    expect(releaseYml).toMatch(/softprops\/action-gh-release@[0-9a-f]{40}/)
+    expect(releaseYml).toContain('prerelease:')
 
     // Plugin ID consistency between cordis.patch.yml and bilingual READMEs.
     expect(patchYml).toContain('- id: github')
@@ -1585,6 +2089,7 @@ describe('packaging, declarations, workflows, and docs drift guards', () => {
     }
     expect(readmeEn).toContain(pkg.version)
     expect(readmeZh).toContain(pkg.version)
+    expect(readmeEn).not.toMatch(/\]\(\.\.?\/[^)]+\)/)
     expect(readmeEn).not.toContain('GITHUB_TOKEN_FILE')
     expect(readmeZh).not.toContain('GITHUB_TOKEN_FILE')
     expect(releaseDoc).toContain('v' + pkg.version)

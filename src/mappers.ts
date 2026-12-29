@@ -556,6 +556,7 @@ export function mapContentData(
     const rows = asRecordArray(data)
     let origin = normalizeWebOrigin(webOrigin)
     for (const row of rows) {
+      if (nonEmptyString(row.type) === 'submodule') continue
       const rawHtmlUrl = nonEmptyString(row.html_url)
       if (rawHtmlUrl !== undefined) {
         try {

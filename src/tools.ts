@@ -205,8 +205,8 @@ export function parseSearchArgs(
   const page = args.page ?? 1
   const defaultPerPage = Math.min(GITHUB_SEARCH_DEFAULT_PER_PAGE, maxPerPage)
   const perPage = args.perPage ?? defaultPerPage
-  if (!Number.isInteger(page) || page < 1) throw new GithubError('page must be a positive integer', 'GITHUB_BAD_REQUEST')
-  if (!Number.isInteger(perPage) || perPage < 1) throw new GithubError('perPage must be a positive integer', 'GITHUB_BAD_REQUEST')
+  if (!Number.isSafeInteger(page) || page < 1) throw new GithubError('page must be a positive integer', 'GITHUB_BAD_REQUEST')
+  if (!Number.isSafeInteger(perPage) || perPage < 1) throw new GithubError('perPage must be a positive integer', 'GITHUB_BAD_REQUEST')
   if (perPage > maxPerPage) throw new GithubError('perPage exceeds the maximum of ' + maxPerPage, 'GITHUB_BAD_REQUEST')
   const sort = args.sort === undefined ? undefined : args.sort.trim()
   if (sort !== undefined && sort.length === 0) throw new GithubError('sort must be a non-empty string', 'GITHUB_BAD_REQUEST')
@@ -273,14 +273,20 @@ export function parseRepoArgs(
   }
   const kind = rawKind as GithubRepoKind
   const { owner, repo } = resolveOwnerRepo(args.owner, args.repo, fromUrl)
-  const rawRef = args.ref !== undefined && args.ref.trim().length > 0 ? args.ref.trim() : fromUrl?.ref
-  const rawPath = args.path !== undefined ? args.path : fromUrl?.path
-  const rawTag = args.tag !== undefined && args.tag.trim().length > 0 ? args.tag.trim() : fromUrl?.tag
+  const sameRepoAsUrl = fromUrl !== undefined && owner === fromUrl.owner && repo === fromUrl.repo
+  const inheritedUrlRef = sameRepoAsUrl ? fromUrl.ref : undefined
+  const inheritedUrlTag = sameRepoAsUrl ? fromUrl.tag : undefined
+  const rawRef = args.ref !== undefined && args.ref.trim().length > 0 ? args.ref.trim() : inheritedUrlRef
+  const explicitRefOverride = args.ref !== undefined && args.ref.trim().length > 0 && args.ref.trim() !== fromUrl?.ref
+  // Preserve fromUrl.path when switching branches on a blob file URL, but drop it on repo change or slash-branch dir/tree ref override.
+  const inheritUrlPath = sameRepoAsUrl && !((kind === 'dir' || kind === 'tree') && explicitRefOverride)
+  const rawPath = args.path !== undefined ? args.path : (inheritUrlPath ? fromUrl?.path : undefined)
+  const rawTag = args.tag !== undefined && args.tag.trim().length > 0 ? args.tag.trim() : inheritedUrlTag
 
   if (kind === 'tree') {
     const ref = rawRef === undefined ? undefined : normalizeGitRef(rawRef, 'ref')
     const path = rawPath === undefined || rawPath.trim().length === 0 ? undefined : assertCleanPath(rawPath)
-    if (args.maxDepth !== undefined && (!Number.isInteger(args.maxDepth) || args.maxDepth < 1 || args.maxDepth > 20)) {
+    if (args.maxDepth !== undefined && (!Number.isSafeInteger(args.maxDepth) || args.maxDepth < 1 || args.maxDepth > 20)) {
       throw new GithubError('maxDepth must be an integer between 1 and 20', 'GITHUB_BAD_REQUEST')
     }
     return {
@@ -295,8 +301,8 @@ export function parseRepoArgs(
   if (kind === 'releases') {
     const page = args.page ?? 1
     const perPage = args.perPage ?? GITHUB_RELEASES_DEFAULT_PER_PAGE
-    if (!Number.isInteger(page) || page < 1) throw new GithubError('page must be a positive integer', 'GITHUB_BAD_REQUEST')
-    if (!Number.isInteger(perPage) || perPage < 1 || perPage > 50) throw new GithubError('perPage must be an integer between 1 and 50', 'GITHUB_BAD_REQUEST')
+    if (!Number.isSafeInteger(page) || page < 1) throw new GithubError('page must be a positive integer', 'GITHUB_BAD_REQUEST')
+    if (!Number.isSafeInteger(perPage) || perPage < 1 || perPage > 50) throw new GithubError('perPage must be an integer between 1 and 50', 'GITHUB_BAD_REQUEST')
     return { kind, owner, repo, page, perPage }
   }
   if (kind === 'release') {
@@ -314,13 +320,16 @@ export function parseRepoArgs(
     const path = assertCleanPath(raw)
     if (path.length === 0) throw new GithubError('path must be a non-empty string for kind file', 'GITHUB_BAD_REQUEST')
     const ref = rawRef === undefined ? undefined : normalizeGitRef(rawRef, 'ref')
-    // Symmetric override: explicit startLine clears URL endLine, and explicit endLine clears URL startLine.
-    const startLine = args.startLine ?? (args.endLine !== undefined ? undefined : fromUrl?.startLine)
-    const endLine = args.endLine ?? (args.startLine !== undefined ? undefined : fromUrl?.endLine)
-    if (startLine !== undefined && (!Number.isInteger(startLine) || startLine < 1)) {
+    // Inherit URL line range only when still targeting the same repo, file, and ref; explicit startLine/endLine override symmetrically.
+    const sameFileAndRefAsUrl = sameRepoAsUrl && path === fromUrl.path && ref === fromUrl.ref
+    const urlStartLine = sameFileAndRefAsUrl ? fromUrl.startLine : undefined
+    const urlEndLine = sameFileAndRefAsUrl ? fromUrl.endLine : undefined
+    const startLine = args.startLine ?? (args.endLine !== undefined ? undefined : urlStartLine)
+    const endLine = args.endLine ?? (args.startLine !== undefined ? undefined : urlEndLine)
+    if (startLine !== undefined && (!Number.isSafeInteger(startLine) || startLine < 1)) {
       throw new GithubError('startLine must be a positive integer', 'GITHUB_BAD_REQUEST')
     }
-    if (endLine !== undefined && (!Number.isInteger(endLine) || endLine < 1)) {
+    if (endLine !== undefined && (!Number.isSafeInteger(endLine) || endLine < 1)) {
       throw new GithubError('endLine must be a positive integer', 'GITHUB_BAD_REQUEST')
     }
     if (startLine !== undefined && endLine !== undefined && endLine < startLine) {
@@ -378,7 +387,7 @@ export function parseIssuePrArgs(
   const kind = rawKind as GithubIssuePrKind
   const { owner, repo } = resolveOwnerRepo(args.owner, args.repo, fromUrl)
   const number = args.number ?? fromUrl?.number
-  if (number === undefined || !Number.isInteger(number) || number < 1) {
+  if (number === undefined || !Number.isSafeInteger(number) || number < 1) {
     throw new GithubError('number must be a positive integer for kind ' + kind, 'GITHUB_BAD_REQUEST')
   }
   if (kind === 'issue' || kind === 'pr') {
@@ -386,8 +395,8 @@ export function parseIssuePrArgs(
   }
   const page = args.page ?? 1
   const perPage = args.perPage ?? GITHUB_LIST_DEFAULT_PER_PAGE
-  if (!Number.isInteger(page) || page < 1) throw new GithubError('page must be a positive integer', 'GITHUB_BAD_REQUEST')
-  if (!Number.isInteger(perPage) || perPage < 1 || perPage > 50) throw new GithubError('perPage must be an integer between 1 and 50', 'GITHUB_BAD_REQUEST')
+  if (!Number.isSafeInteger(page) || page < 1) throw new GithubError('page must be a positive integer', 'GITHUB_BAD_REQUEST')
+  if (!Number.isSafeInteger(perPage) || perPage < 1 || perPage > 50) throw new GithubError('perPage must be an integer between 1 and 50', 'GITHUB_BAD_REQUEST')
   if (kind === 'pr_files') {
     const rawPath = args.path !== undefined ? args.path : fromUrl?.path
     const path = rawPath === undefined || rawPath.trim().length === 0 ? undefined : assertCleanPath(rawPath)
@@ -444,10 +453,13 @@ export function parseGitArgs(
   }
   const kind = rawKind as GithubGitKind
   const { owner, repo } = resolveOwnerRepo(args.owner, args.repo, fromUrl)
-  const rawRef = args.ref !== undefined && args.ref.trim().length > 0 ? args.ref.trim() : fromUrl?.ref
-  const rawPath = args.path !== undefined ? args.path : fromUrl?.path
-  const rawBase = args.base !== undefined && args.base.trim().length > 0 ? args.base.trim() : fromUrl?.base
-  const rawHead = args.head !== undefined && args.head.trim().length > 0 ? args.head.trim() : fromUrl?.head
+  const sameRepoAsUrl = fromUrl !== undefined && owner === fromUrl.owner && repo === fromUrl.repo
+  const rawRef = args.ref !== undefined && args.ref.trim().length > 0 ? args.ref.trim() : (sameRepoAsUrl ? fromUrl.ref : undefined)
+  const explicitRefOverride = args.ref !== undefined && args.ref.trim().length > 0 && args.ref.trim() !== fromUrl?.ref
+  const inheritedUrlPath = sameRepoAsUrl && !explicitRefOverride ? fromUrl.path : undefined
+  const rawPath = args.path !== undefined ? args.path : inheritedUrlPath
+  const rawBase = args.base !== undefined && args.base.trim().length > 0 ? args.base.trim() : (sameRepoAsUrl ? fromUrl.base : undefined)
+  const rawHead = args.head !== undefined && args.head.trim().length > 0 ? args.head.trim() : (sameRepoAsUrl ? fromUrl.head : undefined)
 
   if (kind === 'commit') {
     if (rawRef === undefined || rawRef.length === 0) {
@@ -466,8 +478,8 @@ export function parseGitArgs(
   }
   const page = args.page ?? 1
   const perPage = args.perPage ?? GITHUB_LIST_DEFAULT_PER_PAGE
-  if (!Number.isInteger(page) || page < 1) throw new GithubError('page must be a positive integer', 'GITHUB_BAD_REQUEST')
-  if (!Number.isInteger(perPage) || perPage < 1 || perPage > 50) throw new GithubError('perPage must be an integer between 1 and 50', 'GITHUB_BAD_REQUEST')
+  if (!Number.isSafeInteger(page) || page < 1) throw new GithubError('page must be a positive integer', 'GITHUB_BAD_REQUEST')
+  if (!Number.isSafeInteger(perPage) || perPage < 1 || perPage > 50) throw new GithubError('perPage must be an integer between 1 and 50', 'GITHUB_BAD_REQUEST')
   const ref = rawRef === undefined ? undefined : normalizeGitRef(rawRef, 'ref')
   const path = rawPath === undefined || rawPath.trim().length === 0 ? undefined : assertCleanPath(rawPath)
   const author = args.author?.trim()
@@ -551,10 +563,40 @@ function buildUrlOptions(allowedUrlHosts?: readonly string[]): ParseGithubUrlOpt
     : undefined
 }
 
-function presentReadCall(fallbackLabel: string, args: { kind?: string; owner?: string; repo?: string; url?: string }): GenericCallView {
-  const label = args.url !== undefined && args.url.trim().length > 0
-    ? (args.kind !== undefined && args.kind.trim().length > 0 ? args.kind.trim() + ' ' : '') + args.url.trim()
-    : (args.kind ?? fallbackLabel) + ' ' + (args.owner ?? '') + '/' + (args.repo ?? '')
+function presentReadCall(
+  fallbackLabel: string,
+  args: {
+    kind?: string
+    owner?: string
+    repo?: string
+    url?: string
+    path?: string
+    ref?: string
+    tag?: string
+    number?: number
+    base?: string
+    head?: string
+  },
+): GenericCallView {
+  if (args.url !== undefined && args.url.trim().length > 0) {
+    const label = (args.kind !== undefined && args.kind.trim().length > 0 ? args.kind.trim() + ' ' : '') + args.url.trim()
+    return { card: 'generic', title: label, kind: 'read', rawInput: label }
+  }
+  const kind = args.kind ?? fallbackLabel
+  const targetRepo = (args.owner ?? '') + '/' + (args.repo ?? '')
+  let suffix = ''
+  if (typeof args.number === 'number' && Number.isSafeInteger(args.number)) {
+    suffix = '#' + String(args.number)
+    if (args.path !== undefined && args.path.trim().length > 0) suffix += ':' + args.path.trim()
+  } else if (args.base !== undefined && args.base.trim().length > 0 && args.head !== undefined && args.head.trim().length > 0) {
+    suffix = ' ' + args.base.trim() + '...' + args.head.trim()
+  } else if (args.tag !== undefined && args.tag.trim().length > 0) {
+    suffix = '@' + args.tag.trim()
+  } else {
+    if (args.ref !== undefined && args.ref.trim().length > 0) suffix += '@' + args.ref.trim()
+    if (args.path !== undefined && args.path.trim().length > 0) suffix += ':' + args.path.trim()
+  }
+  const label = kind + ' ' + targetRepo + suffix
   return { card: 'generic', title: label, kind: 'read', rawInput: label }
 }
 

@@ -4,6 +4,32 @@
 GitHub Release 正文。因此**顶部那一节的标题必须正好等于 `package.json` 的 version**
 (例如 `## 0.1.4`),并且这一节要自带完整叙述 —— 正文会一直取到下一个 `## ` 为止。
 
+## 0.4.1
+
+(2026-12-29) **补丁加固版本：修复无 `ctx.credentials` 宿主下 `process.env[GITHUB_TOKEN]` 静默退化匿名的隐蔽缺陷、默认 30s 超时竞态、3 个分页格式化器严格字符预算溢出、raw 二进制早停体积失真、ETag 非 2xx/304 失效与构建/CI/Release 门禁收口**。
+
+### 核心与安全修复
+
+- **修复无 `ctx.credentials` 宿主下环境变量 Token 静默失效**：`apply()` 解析可选 `ctx.credentials` 时仅在存在 `ctx.get` 时调用 `ctx.get('credentials')` 并以 `try/catch` 隔离，不再回落读取会触发 Cordis `cannot get property "credentials" without inject` 异常的 `ctx.credentials` 属性，杜绝该异常被捕获后导致 `process.env[GITHUB_TOKEN]` 静默降级匿名。
+- **消除 `requestTimeoutMs` 与 `timeoutMs` 默认 30s 超时竞态**：移除 Schemastery `Config.timeoutMs` 的 `.default(30_000)` 覆写陷阱，将 `DEFAULT_GITHUB_TOOL_TIMEOUT_MS` 调整为 `32_000`，未显式配置 `timeoutMs` 时自动推导为 `min(GITHUB_MAX_TIMEOUT_MS, max(32_000, requestTimeoutMs + 2_000))`；内部请求超时确定性先于工具超时触发并稳定归口 `GITHUB_REQUEST_FAILED`，单调大 `requestTimeoutMs` 时不再被 30s 强行掐断。
+- **三个分页格式化器严格 `<= budget` 兜底与目录尾注保护**：`formatIssueCommentsOutput`、`formatPrReviewCommentsOutput`、`formatCommitsOutput` 移除 `bodyBudget` 256 硬下限并补齐末尾严格字符预算截断（保尾部分页提示与 Markdown 代码围栏闭合）；`formatDirOutput` 改为截正文保 `entries omitted` 提示。
+- **Raw 二进制回退体积保真与线性探针**：`readRawFileResponse` 仅在无压缩（缺失或 `identity`）`content-encoding` 时采信 `content-length` 为 `reportedSize`，并以 `probeScanned` 偏移将 8 KiB NUL 探针优化为严格线性扫描；200 回退优先保留权威 `record.size`，403 早停体积未知时由 `formatFileOutput` 渲染 `(binary file — content omitted)` 不再误报 `0 bytes`（保持 `output.schema` 零破坏）。
+- **ETag 缓存权限/失效清理**：收到 `3xx` / `401` / `403`（非限流权限拒绝） / `404` / `410` 响应时立即清除对应旧 ETag 缓存条目（`403`/`429` 速率限流保留缓存以便恢复后命中免费 `304`），避免失效资源持续发送无意义 `If-None-Match`。
+- **映射、URL 与参数边界加固**：
+  - `mapContentData` 采样目录 `origin` 时跳过 `submodule`，避免外部子模块污染 GHE 目录链接；
+  - `parseRepoArgs` 在换路径/换仓/切分支时清理旧 URL 行号锚点，在斜杠分支 `dir`/`tree` 覆写 `ref` 或换仓时清理残留 `path`/`ref`/`tag`；`parseGitArgs` 在显式覆盖 `ref` 或换仓时清理斜杠分支 URL 解析残留的 `path`/`ref`/`base`/`head`；
+  - `formatCommitDetailOutput` 截断超长提交说明改用 `truncateMarkdownText` 保代码围栏闭合；`formatPrFilesOutput` 与 `formatReleasesOutput` 补齐空数组分支 `<= budget` 保护；
+  - 全链路整数校验由 `Number.isInteger` 升级为 `Number.isSafeInteger`，拒绝 `1e25` 等超安全整数；
+  - `inferWebOriginFromBaseUrl` 仅在 `api.` 之后仍含 `.` 时剥离前缀（保护 `https://api.local`）；`parseGithubUrl` 拒绝未放行域名时列出已配置白名单并提示 `allowedUrlHosts`；
+  - 非法 `tokenEnv` / `ctx.credentials` Token 报错透出真实来源名（如 `environment variable GITHUB_TOKEN` / `ctx.credentials(GITHUB_TOKEN)`）而非内部 `tokenResolver`；
+  - `presentReadCall` 工具卡片标题拼入关键定位符（`file o/r:path`、`pr o/r#42`、`compare o/r v1...v2`、`commit o/r@sha`、`release o/r@tag`）。
+
+### 构建、CI/Release 与测试补强
+
+- **清理重建与 `NodeNext` 声明实测**：`npm run build` 编译前先清空 `lib/` 防删除/重命名源码遗留僵尸产物；新增 `scripts/verify-dist-types.mjs`（`npm run typecheck:dist`）在真实 `moduleResolution: "nodenext"` 下验证外部消费方导入 `lib/index.d.ts` 零报错；`ci.yml`、`release.yml` 与 `prepublishOnly` 统一按 `typecheck → build → lib/ drift gate → typecheck:dist → test` 执行。
+- **幂等安全发版与文档修正**：`release.yml` 固定 `softprops/action-gh-release` 至 `v2.6.2` commit SHA、移除先删后建非原子窗口并按 tag 是否含 `-` 自动设置 `prerelease`；修正中英文 README 顶部版本归属列表混写。
+- **回归测试补齐（35 项全绿）与双模式实机验证**：新增 `lib/index.js` 动态导入与四工具注册冒烟、ETag LRU 第 6 次请求断言、`rethrowGithubToolError` 构造器漂移回退、`file()` 两跳共享超时 deadline、POSIX `tokenFile` `mkfifo`/`EACCES` 守卫及上述全部修复回归测试；已在真实 **DeepSeek Harness `0.4.0-rc.1`** 桌面端完成 **Standard 模式与 PTC 模式**（4 工具 + 严格 `output.schema`、`GITHUB_TOKEN` 热读取、`#L1C1-L15C20` 锚点与换路径清行号、跨工具指路与 `1e25` 拦截）及 `npm run test:live`（6/6，含真实 HTTP `304`）实机验证。
+
 ## 0.4.0
 
 (2026-12-28) **架构大版本升级：拆分 `github_get` 为 3 个正交领域工具（共 4 工具：`github_search` / `github_repo` / `github_issue_pr` / `github_git`），重构核心层为 6 个模块化文件（含双端共享 `formatters.ts`），全面修复两轮白盒审计与独立复查发现的 29 项功能、安全、渲染、声明与 CI 缺陷**。

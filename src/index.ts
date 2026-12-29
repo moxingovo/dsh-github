@@ -172,8 +172,10 @@ export const name = 'dsh-plugin-github'
 /** Services required before the plugin starts. */
 export const inject = ['tools', 'systemPrompt']
 
-/** Default cooperative tool-call timeout budget (ms). */
-export const DEFAULT_GITHUB_TOOL_TIMEOUT_MS = 30_000
+/** Default cooperative tool-call timeout budget (ms): 2s above default requestTimeoutMs so internal timeouts surface GITHUB_REQUEST_FAILED deterministically. */
+export const DEFAULT_GITHUB_TOOL_TIMEOUT_MS = 32_000
+
+const GITHUB_TOOL_TIMEOUT_BUFFER_MS = 2_000
 
 /** Default page-size ceiling for github_search. */
 export const DEFAULT_GITHUB_SEARCH_MAX_PER_PAGE = 30
@@ -219,7 +221,7 @@ export const Config: z<Config> = z.object({
   requestTimeoutMs: z.number().step(1).min(1).max(GITHUB_MAX_TIMEOUT_MS).default(GITHUB_DEFAULT_REQUEST_TIMEOUT_MS),
   searchMaxPerPage: z.number().step(1).min(1).max(GITHUB_SEARCH_MAX_PER_PAGE).default(DEFAULT_GITHUB_SEARCH_MAX_PER_PAGE),
   fileMaxChars: z.number().step(1).min(1).default(GITHUB_FILE_MAX_CHARS),
-  timeoutMs: z.number().step(1).min(1).max(GITHUB_MAX_TIMEOUT_MS).default(DEFAULT_GITHUB_TOOL_TIMEOUT_MS),
+  timeoutMs: z.number().step(1).min(1).max(GITHUB_MAX_TIMEOUT_MS),
 })
 
 const CREDENTIAL_REF_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/
@@ -439,27 +441,40 @@ export function apply(ctx: Context, config: Config = {}): void {
   const requestTimeoutMs = clampTimeoutMs(config.requestTimeoutMs)
   const searchMaxPerPage = positiveIntOrDefault(config.searchMaxPerPage, DEFAULT_GITHUB_SEARCH_MAX_PER_PAGE, GITHUB_SEARCH_MAX_PER_PAGE)
   const fileMaxChars = positiveIntOrDefault(config.fileMaxChars, GITHUB_FILE_MAX_CHARS)
-  const timeoutMs = clampTimeoutMs(config.timeoutMs ?? DEFAULT_GITHUB_TOOL_TIMEOUT_MS)
+  const defaultToolTimeoutMs = Math.min(
+    GITHUB_MAX_TIMEOUT_MS,
+    Math.max(DEFAULT_GITHUB_TOOL_TIMEOUT_MS, requestTimeoutMs + GITHUB_TOOL_TIMEOUT_BUFFER_MS),
+  )
+  const timeoutMs = clampTimeoutMs(config.timeoutMs ?? defaultToolTimeoutMs)
 
   const tokenResolver = tokenEnvName === undefined
     ? undefined
-    : async (signal?: AbortSignal): Promise<string | undefined> => {
+    : async (signal?: AbortSignal): Promise<{ readonly token: string; readonly source: string } | undefined> => {
         if (signal?.aborted === true) throw signal.reason
-        const credentials = (
-          (ctx as unknown as { get?: (key: string) => unknown }).get?.('credentials') ??
-          (ctx as unknown as { credentials?: OptionalCredentialsService }).credentials
-        ) as OptionalCredentialsService | undefined
+        let credentials: OptionalCredentialsService | undefined
+        try {
+          const getter = (ctx as unknown as { get?: (key: string) => unknown }).get
+          credentials = (typeof getter === 'function'
+            ? getter.call(ctx, 'credentials')
+            : (ctx as unknown as { credentials?: OptionalCredentialsService }).credentials) as OptionalCredentialsService | undefined
+        } catch {
+          credentials = undefined
+        }
         if (credentials !== undefined && typeof credentials.resolve === 'function' && CREDENTIAL_REF_PATTERN.test(tokenEnvName)) {
           try {
             const entry = await credentials.resolve(tokenEnvName)
             const stored = entry?.value?.trim()
-            if (stored !== undefined && stored.length > 0) return stored
+            if (stored !== undefined && stored.length > 0) {
+              return { token: stored, source: 'ctx.credentials(' + tokenEnvName + ')' }
+            }
           } catch {
             // Fall through to ambient process.env[tokenEnvName] if credentials lookup fails.
           }
         }
         const envVal = process.env[tokenEnvName]?.trim()
-        return envVal !== undefined && envVal.length > 0 ? envVal : undefined
+        return envVal !== undefined && envVal.length > 0
+          ? { token: envVal, source: 'environment variable ' + tokenEnvName }
+          : undefined
       }
   const provider = new GithubApiProvider({
     baseUrl: baseUrl ?? GITHUB_DEFAULT_BASE_URL,

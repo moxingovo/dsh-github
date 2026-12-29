@@ -19,7 +19,6 @@ jobs:
           node-version: ${{ matrix.node-version }}
           cache: npm
       - run: npm ci --registry=https://registry.npmjs.org/
-      - run: npm test
       - run: npm run typecheck
       - run: npm run build
       - name: Verify committed lib/ has no drift or untracked files
@@ -31,3 +30,5 @@ jobs:
             git status --porcelain -- lib/ >&2
             exit 1
           fi
+      - run: npm run typecheck:dist
+      - run: npm test

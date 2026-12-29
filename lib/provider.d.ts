@@ -32,7 +32,13 @@ export interface GithubApiProviderOptions {
     /** Environment variable naming the token, read dynamically on every request when token/tokenFile are absent. */
     tokenEnv?: string;
     /** Optional async/sync fallback token resolver checked after token/tokenFile/tokenEnv. */
-    tokenResolver?: (signal?: AbortSignal) => Promise<string | undefined> | string | undefined;
+    tokenResolver?: (signal?: AbortSignal) => Promise<string | {
+        readonly token: string;
+        readonly source?: string;
+    } | undefined> | string | {
+        readonly token: string;
+        readonly source?: string;
+    } | undefined;
     /** User-Agent header; defaults to GITHUB_DEFAULT_USER_AGENT. */
     userAgent?: string;
     /** Per-operation timeout (ms); defaults to GITHUB_DEFAULT_REQUEST_TIMEOUT_MS. */

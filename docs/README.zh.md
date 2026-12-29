@@ -14,7 +14,7 @@
 
 > 非官方社区插件，与 DeepSeek、GitHub 官方均无关。
 >
-> **Harness 兼容性**：**0.4.0** 已针对 `@deepseek-ai/dsh-{tools,system-prompt}@0.4.0-rc.1`、`@deepseek-ai/cordis@4.3.0` 与 `@deepseek-ai/schemastery@3.21.0` 完成离线全量类型检查（含 `tests/`）、构建与 `.d.ts` NodeNext 声明校验及离线单测/集成测试，声明 `engines.dsh: ">=0.1.6-0 <0.5.0-0"` 覆盖 0.1.6–0.4.x 范围；本系列早期版本（**0.3.2**、**0.2.2-rc.5**、**0.2.0-rc.2**、**0.1.7-rc.2**、**0.1.6-alpha.2**）均在真实宿主上完成过实机验证。
+> **Harness 兼容性**：**0.4.1** 已在真实 **DeepSeek Harness `0.4.0-rc.1`** 桌面端完成 **Standard 模式与 PTC 模式**实机验证（全 4 工具与严格 `output.schema` 校验通过）及 `npm run test:live`（真实 HTTP `304` 命中），并针对 `@deepseek-ai/dsh-{tools,system-prompt}@0.4.0-rc.1`、`@deepseek-ai/cordis@4.3.0` 与 `@deepseek-ai/schemastery@3.21.0` 完成全量类型检查（含 `tests/`）、清理构建与严格 `NodeNext`（`skipLibCheck: false`）消费方 `.d.ts` 声明校验及 35 项离线单测/集成测试，声明 `engines.dsh: ">=0.1.6-0 <0.5.0-0"` 覆盖 0.1.6–0.4.x 范围；本系列早期插件版本（**0.3.2**、**0.2.0–0.2.6**）均在真实 DeepSeek Harness 宿主（**0.4.0-rc.1**、**0.2.2-rc.5**、**0.2.0-rc.2**、**0.1.7-rc.2**、**0.1.6-alpha.2**）上完成过实机验证。
 > 版本对照见[兼容性](#兼容性)。
 
 ## 从 0.3.x 升级到 0.4.0
@@ -72,7 +72,7 @@ GITHUB_TOKEN=github_pat_...
 | `requestTimeoutMs` | `30000` | 单操作超时（正整数毫秒，上限 `2147483647`）。 |
 | `searchMaxPerPage` | `30` | `github_search` 页大小上限（API 上限 100）。 |
 | `fileMaxChars` | `200000` | `github_repo(kind="file")` 文件字符上限（值层截断并带 `truncated` 标记）。 |
-| `timeoutMs` | `30000` | 工具协作超时预算（正整数毫秒，上限 `2147483647`）。 |
+| `timeoutMs` | `max(32000, requestTimeoutMs + 2000)` | 工具协作超时预算（正整数毫秒，上限 `2147483647`；默认比 `requestTimeoutMs` 多 2 秒，确保内部超时稳定归口为 `GITHUB_REQUEST_FAILED`）。 |
 
 可在 `profiles/web/cordis.patch.yml` 中覆盖任意字段 —— 按行后层覆盖前层：
 
@@ -144,7 +144,7 @@ cp -r ~/.dsh/profiles/web/node_modules/dsh-plugin-github/skills/* ~/.dsh/skills/
 - 携带凭据请求非回环明文 HTTP `baseUrl` 时直接 Fail-Closed 抛 `GITHUB_BAD_REQUEST`；token 仅在 HTTPS 或本地回环地址（`localhost` / `127.0.0.0/8` / `::1`）上发送。
 - 2xx JSON API 使用增量 `TextDecoder` 实施 25 MiB 流式上限；非 2xx 错误响应最多流式读取 64 KiB 即取消，既防 OOM 又完整保留原始 HTTP 状态码；raw 文件读取实施 5 MiB 上限并在前 8 KiB 检测到二进制 NUL 时立即早停取消。
 - 公网不可信 UGC（Issue/PR/评论/Release/Commit/搜索摘要）自动剥离高危 Bidi 覆盖与零宽隐藏字符并标注不可信外部内容边界，同时保持源码文件与代码 diff 原样不篡改。
-- 有界内存 ETag LRU 缓存按认证指纹 + `Accept` + URL 隔离，在资源涨超 2 MiB 或新 200 缺 ETag 时主动失效旧缓存，插件卸载时通过 `ctx.effect` 自动清空。
+- 有界内存 ETag LRU 缓存按认证指纹 + `Accept` + URL 隔离，在资源涨超 2 MiB、新 200 缺 ETag 或收到 `3xx`/`401`/非限流 `403`/`404`/`410` 时主动失效旧缓存（`403`/`429` 限流保留以便恢复后命中 304），插件卸载时通过 `ctx.effect` 自动清空。
 - 没有任何写操作：插件不能创建 issue、不能评论、不能推送代码。
 
 ## 开发
@@ -153,13 +153,14 @@ cp -r ~/.dsh/profiles/web/node_modules/dsh-plugin-github/skills/* ~/.dsh/skills/
 
 ```sh
 npm ci
-npm test          # 离线单测与集成测试（HTTP 全部 mock）
-npm run typecheck # 针对已发布的 DeepSeek Harness 包执行（含 src/ 与 tests/）
-npm run build     # 编译 lib/*.js + lib/*.d.ts 并改写相对 .ts 声明后缀为 .js
-npm run test:live # 可选：针对真实 GitHub 公开仓库执行只读 API 契约冒烟（真实断言 HTTP 304）
+npm run typecheck      # 针对已发布的 DeepSeek Harness 包执行（含 src/ 与 tests/）
+npm run build          # 清空 lib/、编译 lib/*.js + lib/*.d.ts 并改写相对 .ts 声明后缀为 .js
+npm run typecheck:dist # 验证编译产物 lib/index.d.ts 在 NodeNext 消费方下解析零报错
+npm test               # 离线单测与集成测试（HTTP 全部 mock + 编译产物 lib/index.js 冒烟）
+npm run test:live      # 可选：针对真实 GitHub 公开仓库执行只读 API 契约冒烟（真实断言 HTTP 304）
 ```
 
-仓库用 `package-lock.json` 钉死依赖树，`ci.yml`（Node 22/24 矩阵）与 `release.yml` 均强制校验 `npm ci`、`npm test`、`npm run typecheck`、`npm run build` 及 `lib/` 防漂移与未跟踪文件门禁。发布流程见 [RELEASE.md](../RELEASE.md)。
+仓库用 `package-lock.json` 钉死依赖树，`ci.yml`（Node 22/24 矩阵）与 `release.yml` 均强制校验 `npm ci`、`npm run typecheck`、`npm run build`、`lib/` 防漂移与未跟踪文件门禁、`npm run typecheck:dist` 及 `npm test`。发布流程见 [RELEASE.md](../RELEASE.md)。
 
 ## 兼容性说明
 
@@ -171,6 +172,7 @@ npm run test:live # 可选：针对真实 GitHub 公开仓库执行只读 API �
 
 | 插件版本 | DeepSeek Harness | 说明 |
 |---|---|---|
+| 0.4.1 | **0.4.0-rc.1**（实机验证 Standard & PTC）；`engines.dsh`: `0.1.6–0.4.x` | 补丁加固：修复无 `ctx.credentials` 宿主下 `process.env` Token 静默失效；消除 `requestTimeoutMs`/`timeoutMs` 30s 超时竞态（默认自动推导为 `max(32000, requestTimeoutMs + 2000)`）；补齐评论/评审评论/提交/目录格式化器严格字符预算与尾注保留及超长提交说明围栏闭合；修复 raw 二进制回退体积失真（忽略压缩 `Content-Length`、优先 `record.size`、早停无体积时不报 `0 bytes`）；`3xx`/`401`/非限流 `403`/`404`/`410` 失效旧 ETag 缓存；目录 `origin` 跳过 `submodule`；全链路 `Number.isSafeInteger`、URL 覆写残留清理、真实 Token 来源文案与 `presentCall` 定位符标题；`build` 前清空 `lib/` 并新增严格 `NodeNext`（`skipLibCheck: false`）`.d.ts` 消费方与 `lib/index.js` 冒烟校验。 |
 | 0.4.0 | **0.4.0-rc.1**（离线验证）；`engines.dsh`: `0.1.6–0.4.x` | **破坏性工具拆分**：将 `github_get` 拆为 3 个正交工具（`github_repo`、`github_issue_pr`、`github_git`）搭配 `github_search`；核心层模块化为 `types`/`url`/`http`/`mappers`/`provider`/`formatters`；修复两轮白盒审计与独立复查全部 29 项缺陷（`pr_files` 空页翻页、GHE origin 与含 `/` 分支链接、`#L10C1-L25C15` 列号锚点、尾随 `\n` 行号、非 2xx 64 KiB 截断保留原状态码、`O_NONBLOCK` 普通文件 `tokenFile`、Node 24 `AggregateError` 解包、大二进制流式早停、UGC Bidi 净化、动态 diff 围栏、`.d.ts` `.js` 重写并剔除断链 `.js.map`、Node 22/24 CI 与 Release 门禁）。 |
 | 0.3.2 | **0.4.0-rc.1**（实机验证 Standard & PTC）；`engines.dsh`: `0.1.6–0.4.x` | 非回环明文 HTTP + Token Fail-Closed、`tokenFile` `~/` 展开与 4 KiB/单行校验、非 2xx 1 MiB 流式上限、`Config.allowedUrlHosts`、可选接入 DSH 原生 `ctx.skills` 与 `ctx.credentials`、同源 3xx 路径提示、UTF-16 BOM 解码、`#L` 锚点、卸载清缓存与 `test:live` 冒烟。 |
 | 0.3.1 | **0.4.0-rc.1**（离线验证）；`engines.dsh`: `0.1.0–0.4.x` | 升级依赖至 `0.4.0-rc.1`、`cordis@~4.3.0`、`schemastery@~3.21.0`；HTTPS 凭据约束、25 MiB 流式上限、URL 域名白名单与 403 `too_large` raw 回退。 |

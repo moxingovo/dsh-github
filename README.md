@@ -17,7 +17,7 @@ comments, or code.
 
 > Unofficial community plugin — not affiliated with DeepSeek or GitHub.
 >
-> **Harness compatibility**: **0.4.0** is offline-verified (typecheck covering `src/` + `tests/`, build + `.d.ts` NodeNext declaration check, and offline unit/integration test suite) against `@deepseek-ai/dsh-{tools,system-prompt}@0.4.0-rc.1`, `@deepseek-ai/cordis@4.3.0`, and `@deepseek-ai/schemastery@3.21.0`, declaring `engines.dsh: ">=0.1.6-0 <0.5.0-0"` for the 0.1.6–0.4.x range. Earlier releases in this line (`0.3.2`, `0.2.2-rc.5`, `0.2.0-rc.2`, `0.1.7-rc.2`, `0.1.6-alpha.2`) were live-verified on real DeepSeek Harness hosts.
+> **Harness compatibility**: **0.4.1** is live-verified on real **DeepSeek Harness `0.4.0-rc.1`** (desktop Standard & PTC modes, strict `output.schema` validation across all 4 tools) plus `npm run test:live` (real HTTP `304` ETag hit), full typecheck (`src/` + `tests/`), clean build + strict `NodeNext` (`skipLibCheck: false`) consumer `.d.ts` check, and 35 offline unit/integration tests against `@deepseek-ai/dsh-{tools,system-prompt}@0.4.0-rc.1`, `@deepseek-ai/cordis@4.3.0`, and `@deepseek-ai/schemastery@3.21.0`, declaring `engines.dsh: ">=0.1.6-0 <0.5.0-0"` for the 0.1.6–0.4.x range. Earlier plugin releases in this line (`0.3.2`, `0.2.0–0.2.6`) were live-verified on real DeepSeek Harness hosts (`0.4.0-rc.1`, `0.2.2-rc.5`, `0.2.0-rc.2`, `0.1.7-rc.2`, `0.1.6-alpha.2`).
 > Version map in [Compatibility](#compatibility).
 
 ## Upgrading from 0.3.x to 0.4.0
@@ -76,7 +76,7 @@ The token is never written to configuration files, logs, or tool output.
 | `requestTimeoutMs` | `30000` | Per-operation timeout (integer ms, `1..2147483647`). |
 | `searchMaxPerPage` | `30` | Page-size ceiling for `github_search` (API maximum 100). |
 | `fileMaxChars` | `200000` | File character cap for `github_repo(kind="file")` (value-level, with a `truncated` flag). |
-| `timeoutMs` | `30000` | Cooperative tool-call timeout budget (integer ms, `1..2147483647`). |
+| `timeoutMs` | `max(32000, requestTimeoutMs + 2000)` | Cooperative tool-call timeout budget (integer ms, `1..2147483647`; defaults 2 s above `requestTimeoutMs` so internal timeouts surface `GITHUB_REQUEST_FAILED` cleanly). |
 
 Override any field in `profiles/web/cordis.patch.yml` — later layers win per row:
 
@@ -150,7 +150,7 @@ Either way the agent consults the matching skill before calling the tools.
 - Credentialed requests fail closed (`GITHUB_BAD_REQUEST`) on non-loopback plain HTTP `baseUrl`; credentials are sent only over HTTPS or local loopback (`localhost` / `127.0.0.0/8` / `::1`).
 - 2xx JSON API responses enforce a 25 MiB streaming byte ceiling via incremental `TextDecoder`; non-2xx error bodies stream at most 64 KiB before cancelling so original HTTP status codes (429/403/404/502) are always preserved without OOM; raw file downloads enforce 5 MiB with early binary stream cancellation within the first 8 KiB.
 - Public GitHub user-authored text (issues, PRs, comments, releases, commits, search hits) is stripped of high-risk Unicode Bidi override and invisible zero-width characters and marked as untrusted external content, while source files and code diffs remain verbatim.
-- The bounded in-memory ETag LRU cache isolates keys by auth fingerprint + `Accept` + URL, invalidates stale entries on >2 MiB or tagless 200 updates, and clears automatically when the plugin fiber disposes.
+- The bounded in-memory ETag LRU cache isolates keys by auth fingerprint + `Accept` + URL, invalidates stale entries on >2 MiB, tagless 200, or `3xx`/`401`/non-rate-limit `403`/`404`/`410` updates (preserving cache on `403`/`429` rate limits), and clears automatically when the plugin fiber disposes.
 - No write operations of any kind: the plugin cannot create issues, comment, or push code.
 
 ## Development
@@ -159,13 +159,14 @@ Node 22 or 24+ (CI verifies both Node 22 and Node 24; DSH 0.3.0+ requires Node `
 
 ```sh
 npm ci
-npm test          # offline suite (mocked HTTP)
-npm run typecheck # runs against the published DeepSeek Harness packages (src/ + tests/)
-npm run build     # compiles lib/*.js + lib/*.d.ts and rewrites relative .ts declaration specifiers to .js
-npm run test:live # optional opt-in live GitHub API contract smoke test (asserts real HTTP 304 ETag hit)
+npm run typecheck      # runs against the published DeepSeek Harness packages (src/ + tests/)
+npm run build          # cleans lib/, compiles lib/*.js + lib/*.d.ts, and rewrites relative .ts declaration specifiers to .js
+npm run typecheck:dist # verifies emitted lib/index.d.ts resolves cleanly under NodeNext
+npm test               # offline suite (mocked HTTP + compiled lib/index.js smoke check)
+npm run test:live      # optional opt-in live GitHub API contract smoke test (asserts real HTTP 304 ETag hit)
 ```
 
-The repo pins its dependency tree in `package-lock.json`, and both `ci.yml` (Node 22/24 matrix) and `release.yml` enforce `npm ci`, `npm test`, `npm run typecheck`, `npm run build`, and `lib/` drift/untracked-file checks. Release steps live in [RELEASE.md](https://github.com/moxingovo/dsh-github/blob/main/RELEASE.md).
+The repo pins its dependency tree in `package-lock.json`, and both `ci.yml` (Node 22/24 matrix) and `release.yml` enforce `npm ci`, `npm run typecheck`, `npm run build`, `lib/` drift/untracked-file checks, `npm run typecheck:dist`, and `npm test`. Release steps live in [RELEASE.md](https://github.com/moxingovo/dsh-github/blob/main/RELEASE.md).
 
 ## Compatibility notes
 
@@ -177,6 +178,7 @@ The repo pins its dependency tree in `package-lock.json`, and both `ci.yml` (Nod
 
 | Plugin | DeepSeek Harness | Notes |
 |---|---|---|
+| 0.4.1 | **0.4.0-rc.1** (live-verified Standard & PTC); `engines.dsh`: `0.1.6–0.4.x` | Patch hardening: fixes `process.env` token fallback on Cordis hosts without `ctx.credentials`, resolves `requestTimeoutMs`/`timeoutMs` 30s default race (defaults `timeoutMs` to `max(32000, requestTimeoutMs + 2000)`), enforces strict `<= budget` across comments/review comments/commits/dir formatters (and closes truncated commit-message code fences), preserves authoritative size on raw binary fallbacks (omitting misleading `0 bytes` and ignoring compressed `Content-Length`), purges stale ETag entries on `3xx`/`401`/non-rate-limit `403`/`404`/`410`, skips `submodule` origin poisoning, switches to `Number.isSafeInteger`, cleans stale URL override fields, surfaces real token source names, enriches `presentCall` titles, cleans `lib/` before build, and adds strict `NodeNext` (`skipLibCheck: false`) `.d.ts` + `lib/index.js` smoke verification. |
 | 0.4.0 | **0.4.0-rc.1** (offline verified); `engines.dsh`: `0.1.6–0.4.x` | **Breaking tool split**: replaces `github_get` with 3 orthogonal tools (`github_repo`, `github_issue_pr`, `github_git`) alongside `github_search`; modularized core (`types`/`url`/`http`/`mappers`/`provider`/`formatters`); fixes all 29 white-box audit findings (pr_files empty-page pagination, GHE origin & slash-branch URLs, `#L10C1-L25C15` column anchors, trailing `\n` line count, 64 KiB error snippet preserving HTTP status codes, non-blocking regular-file `tokenFile`, Node 24 `AggregateError` unwrapping, early binary raw abort, UGC Bidi sanitization, dynamic diff fences, `.d.ts` `.js` specifier rewrite without broken `.js.map`, and Node 22/24 CI + release gates). |
 | 0.3.2 | **0.4.0-rc.1** (live-verified Standard & PTC); `engines.dsh`: `0.1.6–0.4.x` | Fail-closed non-loopback plain HTTP credential rejection, `tokenFile` `~/` expansion + 4 KiB / single-line ASCII guard, 1 MiB streaming ceiling on non-2xx JSON error responses, `Config.allowedUrlHosts` + GHE origin preservation on 403 `too_large`, optional DSH native `ctx.skills` (bundled rank 600) & `ctx.credentials` integration, same-origin HTTPS 3xx path hint, UTF-16 BOM decoding, `#L` URL line anchors, ETag cache dispose cleanup, tightened `engines.dsh` (`>=0.1.6-0`), CI `lib/` drift gate, and opt-in `test:live` contract smoke script. |
 | 0.3.1 | **0.4.0-rc.1** (offline verified); `engines.dsh`: `0.1.0–0.4.x` | Upgraded `devDependencies`/lockfile to `@deepseek-ai/*@0.4.0-rc.1`, `cordis@~4.3.0`, and `schemastery@~3.21.0`; hardened HTTPS-only credential forwarding (`isCredentialSafeUrl`), streaming 25 MiB JSON / 1 MiB error response byte ceilings with body cancellation, `parseGithubUrl` default host allowlist, `/contents` HTTP 403 `too_large` raw streaming fallback, and `file()` `normalizeGitRef` validation. |
