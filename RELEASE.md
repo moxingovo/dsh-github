@@ -18,7 +18,7 @@
 ## 1. 改版本号与同步文档（顺序不能颠倒）
 
 1. 更新 `package.json` 的 `version`（可用 `npm version <x.y.z> --no-git-tag-version` 同步 `package-lock.json`）。
-2. 在 `CHANGELOG.md` **顶部**新增一节，标题必须严格等于 `## <version>`（例如 `## 0.4.1`），供 Release CI 截取正文。
+2. 在 `CHANGELOG.md` **顶部**新增一节，标题必须严格等于 `## <version>`（例如 `## 0.4.2`），供 Release CI 截取正文。
 3. 同步更新 `skills/plugin-tool-github/SKILL.md`、`README.md` 与 `docs/README.zh.md` 中的版本号、测试条数、工具清单与错误码表。
 
 ## 2. 本地验证与 Pre-Tag 门禁
@@ -48,10 +48,10 @@ cd path/to/dsh-github
 git status --short
 git add src lib tests scripts skills docs .github package.json package-lock.json tsconfig.json tsconfig.typecheck.json cordis.patch.yml CHANGELOG.md README.md RELEASE.md
 git diff --cached --stat
-git commit -m "release: v0.4.1 — <一句话说明>"
-git tag v0.4.1
+git commit -m "release: v0.4.2 — <一句话说明>"
+git tag v0.4.2
 git push origin main
-git push origin v0.4.1
+git push origin v0.4.2
 ```
 
 推上去之后 `.github/workflows/release.yml` 会依次执行 `npm ci`、`npm run typecheck`、`npm run build`、`lib/` 防漂移检查、`npm run typecheck:dist`、`npm test`、`npm pack` 并按 `CHANGELOG.md` 首节幂等创建/更新带 `.tgz` 附件的 GitHub Release（含 `-` 预发布标签自动标记 `prerelease`）。
@@ -97,4 +97,5 @@ npm pack --registry=https://registry.npmjs.org/   # 产出 dsh-plugin-github-<ve
 - `0.3.2`：非回环明文 HTTP + Token Fail-Closed、`tokenFile` `~/` 展开与 4 KiB/单行校验、JSON 错误响应 1 MiB 流式上限、`Config.allowedUrlHosts` 透传与 GHE origin 推导、可选接入 DSH 原生 `ctx.skills`（bundled rank 600）与 `ctx.credentials`、同源 HTTPS 3xx 提示、UTF-16 BOM 解码、`#L` 锚点、卸载清缓存、`engines.dsh` 收紧至 `>=0.1.6-0`、CI `lib/` 防漂移与可选 `test:live` 契约冒烟。
 - `0.4.0`：破坏性拆分 `github_get` 为 3 个正交工具（`github_repo` / `github_issue_pr` / `github_git`）搭配 `github_search`；核心层模块化为 `types`/`url`/`http`/`mappers`/`provider`/`formatters`；修复两轮白盒审计与独立复查全部 29 项缺陷并补齐 `.d.ts` `.js` 重写、无断链 `.js.map` 与 Node 22/24 CI/Release 门禁。
 - `0.4.1`：补丁加固——修复无 `ctx.credentials` 宿主下 `process.env` Token 静默失效；消除 `requestTimeoutMs`/`timeoutMs` 30s 超时竞态；修复 3 个分页格式化器严格预算与目录尾注截断；修复 raw 二进制回退体积失真与探针线性扫描；`3xx`/`401`/`403`/`404`/`410` 清理旧 ETag 缓存；目录 `origin` 跳过 `submodule`；全链路 `Number.isSafeInteger`、URL 覆写清理、真实 Token 来源提示与 `presentCall` 定位符标题；`build` 前清空 `lib/`、`NodeNext` `.d.ts` 消费方与 `lib/index.js` 冒烟校验及幂等固定 SHA 的 `release.yml`。
+- `0.4.2`：适配 DeepSeek Harness `v0.4.1-alpha.1`（补齐 `dsh-* >=0.4.1-0`、`cordis >=4.3.1-0`、`schemastery >=3.21.1-0` `peerDependencies` 预发布区间消除 `npm` `ERESOLVE` 冲突，升级 `devDependencies`/锁文件至 `0.4.1-alpha.1`、`cordis@~4.3.1-alpha.1` 与 `schemastery@~3.21.1-alpha.1`，补齐清单与锁文件防漂移断言并同步双语文档；35 项单测与 `NodeNext` `.d.ts` 校验全绿并在 Desktop `0.4.1-alpha.1` PTC 完成 4/4 真网实机验证）。
 - 四个工具的参数/返回结构是对模型与用户的契约，改动时 `skills/plugin-tool-github/SKILL.md`、`README.md`、`docs/README.zh.md` 与 `tests/` 须同步更新。

@@ -14,7 +14,7 @@
 
 > 非官方社区插件，与 DeepSeek、GitHub 官方均无关。
 >
-> **Harness 兼容性**：**0.4.1** 已在真实 **DeepSeek Harness `0.4.0-rc.1`** 桌面端完成 **Standard 模式与 PTC 模式**实机验证（全 4 工具与严格 `output.schema` 校验通过）及 `npm run test:live`（真实 HTTP `304` 命中），并针对 `@deepseek-ai/dsh-{tools,system-prompt}@0.4.0-rc.1`、`@deepseek-ai/cordis@4.3.0` 与 `@deepseek-ai/schemastery@3.21.0` 完成全量类型检查（含 `tests/`）、清理构建与严格 `NodeNext`（`skipLibCheck: false`）消费方 `.d.ts` 声明校验及 35 项离线单测/集成测试，声明 `engines.dsh: ">=0.1.6-0 <0.5.0-0"` 覆盖 0.1.6–0.4.x 范围；本系列早期插件版本（**0.3.2**、**0.2.0–0.2.6**）均在真实 DeepSeek Harness 宿主（**0.4.0-rc.1**、**0.2.2-rc.5**、**0.2.0-rc.2**、**0.1.7-rc.2**、**0.1.6-alpha.2**）上完成过实机验证。
+> **Harness 兼容性**：**0.4.2** 已针对 **DeepSeek Harness `0.4.1-alpha.1`**（`@deepseek-ai/dsh-{tools,system-prompt}@0.4.1-alpha.1`、`@deepseek-ai/cordis@4.3.1-alpha.1`、`@deepseek-ai/schemastery@3.21.1-alpha.1`）完成全量类型检查（含 `tests/`）、清理构建 + 严格 `NodeNext`（`skipLibCheck: false`）消费方 `.d.ts` 声明校验与 35 项离线单测/集成测试，并声明 `engines.dsh: ">=0.1.6-0 <0.5.0-0"` 覆盖 0.1.6–0.4.x 范围；完全一致的运行时代码已在真实 **DeepSeek Harness Desktop `0.4.1-alpha.1`**（PTC 模式，全 4 工具与 `ctx.skills` 自动注册 `plugin-tool-github` 通过）及 `0.4.0-rc.1`（Standard/PTC 双模式 + `npm run test:live` 真实 HTTP `304` 命中）完成真网实机验证；本系列早期插件版本（**0.3.2**、**0.2.0–0.2.6**）亦在真实 DeepSeek Harness 宿主（**0.4.0-rc.1**、**0.2.2-rc.5**、**0.2.0-rc.2**、**0.1.7-rc.2**、**0.1.6-alpha.2**）上完成过实机验证。
 > 版本对照见[兼容性](#兼容性)。
 
 ## 从 0.3.x 升级到 0.4.0
@@ -164,14 +164,15 @@ npm run test:live      # 可选：针对真实 GitHub 公开仓库执行只读 A
 
 ## 兼容性说明
 
-- **宿主版本门禁（`engines.dsh`）与 npm `peerDependencies`**：DeepSeek Harness 的 `app-boot` 优先按 `includePrerelease: true` 检查 `engines.dsh`（`>=0.1.6-0 <0.5.0-0`），确保已验证的 0.1.6–0.4.x 正常加载并在未来 `0.5.0` 破坏性更新时拦截。npm 解析 `peerDependencies` 默认 `includePrerelease: false`，因此本包在 `peerDependencies` 中显式覆盖各已验证预发布版本线至 `<0.5.0-0`（覆盖 `0.4.0-rc.1`、`@deepseek-ai/cordis@4.3.0` 与 `@deepseek-ai/schemastery@3.21.0`）。
-- **聊天模式工具白名单（DSH `0.3.0-rc.3+`）**：自 DeepSeek Harness `0.3.0-rc.3` 起，内置「聊天模式（Chat mode）」通过工具白名单仅启用 `web_search` 与 `web_fetch`，第三方插件工具（`github_*`）在该模式下不会暴露，请在「标准模式（Standard mode）」或 PTC 模式中使用。
+- **宿主版本门禁（`engines.dsh`）与 npm `peerDependencies`**：DeepSeek Harness 的 `app-boot` 优先按 `includePrerelease: true` 检查 `engines.dsh`（`>=0.1.6-0 <0.5.0-0`），确保已验证的 0.1.6–0.4.x 正常加载并在未来 `0.5.0` 破坏性更新时拦截。npm 解析 `peerDependencies` 默认 `includePrerelease: false`，因此本包在 `peerDependencies` 中显式覆盖各已验证预发布版本线至 `<0.5.0-0`（覆盖 `0.4.1-alpha.1`、`0.4.0-rc.1`/`0.4.0-rc.2`、`@deepseek-ai/cordis@4.3.0`–`4.3.1-alpha.1` 与 `@deepseek-ai/schemastery@3.21.0`–`3.21.1-alpha.1`）。
+- **聊天模式工具白名单（DSH `0.3.0-rc.3+`）**：自 DeepSeek Harness `0.3.0-rc.3` 起，内置「聊天模式（Chat mode）」通过工具白名单仅启用 `web_search` 与 `web_fetch`，第三方插件工具（`github_*`）在该模式下不会暴露，请在「智能体模式（PTC，`0.4.1-alpha.1+` 默认）」或「传统/标准模式（`standard`）」中使用。
 - **历史备注（`0.0.1-rc.1/rc.2`）**：上游极早期 rc 包曾引用未发布的 `@deepseek-ai/dsh-type-meta`；若旧解析器命中这些版本，请使用 `npm ci` 或在已有 harness 工作区内执行 `dsh plugin add`。
 
 ## 兼容性
 
 | 插件版本 | DeepSeek Harness | 说明 |
 |---|---|---|
+| 0.4.2 | **0.4.1-alpha.1**（**桌面端 PTC 4 工具全绿实机验证** + typecheck/build/NodeNext `.d.ts`/35 项单测）；`engines.dsh`: `0.1.6–0.4.x` | 补齐 `peerDependencies` 的 `>=0.4.1-0 <0.5.0-0`（`dsh-*`）、`>=4.3.1-0 <5.0.0`（`cordis`）与 `>=3.21.1-0 <4.0.0`（`schemastery`）预发布区间，消除 `npm` 在 DSH `0.4.1-alpha.1` 依赖树下的 `ERESOLVE` 冲突；升级 `devDependencies` 与 `package-lock.json` 至 `@deepseek-ai/*@0.4.1-alpha.1`、`cordis@~4.3.1-alpha.1` 与 `schemastery@~3.21.1-alpha.1`，补齐清单与锁文件防漂移校验并在 DSH Desktop `0.4.1-alpha.1`（PTC）实机 4/4 通过。 |
 | 0.4.1 | **0.4.0-rc.1**（实机验证 Standard & PTC）；`engines.dsh`: `0.1.6–0.4.x` | 补丁加固：修复无 `ctx.credentials` 宿主下 `process.env` Token 静默失效；消除 `requestTimeoutMs`/`timeoutMs` 30s 超时竞态（默认自动推导为 `max(32000, requestTimeoutMs + 2000)`）；补齐评论/评审评论/提交/目录格式化器严格字符预算与尾注保留及超长提交说明围栏闭合；修复 raw 二进制回退体积失真（忽略压缩 `Content-Length`、优先 `record.size`、早停无体积时不报 `0 bytes`）；`3xx`/`401`/非限流 `403`/`404`/`410` 失效旧 ETag 缓存；目录 `origin` 跳过 `submodule`；全链路 `Number.isSafeInteger`、URL 覆写残留清理、真实 Token 来源文案与 `presentCall` 定位符标题；`build` 前清空 `lib/` 并新增严格 `NodeNext`（`skipLibCheck: false`）`.d.ts` 消费方与 `lib/index.js` 冒烟校验。 |
 | 0.4.0 | **0.4.0-rc.1**（离线验证）；`engines.dsh`: `0.1.6–0.4.x` | **破坏性工具拆分**：将 `github_get` 拆为 3 个正交工具（`github_repo`、`github_issue_pr`、`github_git`）搭配 `github_search`；核心层模块化为 `types`/`url`/`http`/`mappers`/`provider`/`formatters`；修复两轮白盒审计与独立复查全部 29 项缺陷（`pr_files` 空页翻页、GHE origin 与含 `/` 分支链接、`#L10C1-L25C15` 列号锚点、尾随 `\n` 行号、非 2xx 64 KiB 截断保留原状态码、`O_NONBLOCK` 普通文件 `tokenFile`、Node 24 `AggregateError` 解包、大二进制流式早停、UGC Bidi 净化、动态 diff 围栏、`.d.ts` `.js` 重写并剔除断链 `.js.map`、Node 22/24 CI 与 Release 门禁）。 |
 | 0.3.2 | **0.4.0-rc.1**（实机验证 Standard & PTC）；`engines.dsh`: `0.1.6–0.4.x` | 非回环明文 HTTP + Token Fail-Closed、`tokenFile` `~/` 展开与 4 KiB/单行校验、非 2xx 1 MiB 流式上限、`Config.allowedUrlHosts`、可选接入 DSH 原生 `ctx.skills` 与 `ctx.credentials`、同源 3xx 路径提示、UTF-16 BOM 解码、`#L` 锚点、卸载清缓存与 `test:live` 冒烟。 |

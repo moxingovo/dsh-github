@@ -4,6 +4,16 @@
 GitHub Release 正文。因此**顶部那一节的标题必须正好等于 `package.json` 的 version**
 (例如 `## 0.1.4`),并且这一节要自带完整叙述 —— 正文会一直取到下一个 `## ` 为止。
 
+## 0.4.2
+
+(2026-12-30) **适配 DeepSeek Harness `v0.4.1-alpha.1`（补齐 `0.4.1-0` / `cordis@4.3.1-0` / `schemastery@3.21.1-0` `peerDependencies` 预发布区间与开发依赖基线，消除 `npm` 安装时的 `ERESOLVE` 冲突）**。
+
+### DeepSeek Harness `v0.4.1-alpha.1` 兼容更新
+
+- **补齐 `peerDependencies` 预发布版本线**：为 `@deepseek-ai/dsh-{tools,system-prompt}` 追加 `>=0.4.1-0 <0.5.0-0`，为 `@deepseek-ai/cordis` 追加 `>=4.3.1-0 <5.0.0`，为 `@deepseek-ai/schemastery` 追加 `>=3.21.1-0 <4.0.0`，解决在 `0.4.1-alpha.1` 依赖树下使用 `npm` 严格解析（`includePrerelease: false`）触发 `ERESOLVE` 的问题（`engines.dsh` 维持 `>=0.1.6-0 <0.5.0-0` 不变）。
+- **升级开发依赖与锁文件**：`devDependencies` 与 `package-lock.json` 升级至 `@deepseek-ai/dsh-{tools,system-prompt}@0.4.1-alpha.1`、`@deepseek-ai/cordis@~4.3.1-alpha.1` 与 `@deepseek-ai/schemastery@~3.21.1-alpha.1`；核查确认插件源码未受 `cordis@4.3.1-alpha.1` 变更影响（`ctx.effect` 仅在 `apply()` `LOADING` 存活期调用），无运行时破坏性变更。
+- **防漂移测试、实机冒烟与文档同步**：`tests/github.test.ts` 新增 `engines.dsh` 与 `peerDependencies`（`>=0.4.1-0`、`>=4.3.1-0`、`>=3.21.1-0`）对 `package-lock.json` 的防漂移校验及双语 README `0.4.1-alpha.1` 断言；`npm run typecheck`、`npm run build`、`npm run typecheck:dist` 与全部 35 项离线测试在 `0.4.1-alpha.1` 依赖树下全部通过；与本版运行时代码一致的实装副本已在 **DeepSeek Harness Desktop `0.4.1-alpha.1`**（PTC 模式）完成全部 4 个工具与 `ctx.skills` 自动注册 `plugin-tool-github`、`#L1-L20` 锚点、PR/diff/评论、Commits/Compare 及跨工具 `[GITHUB_BAD_REQUEST]` 指路的真网端到端实机验证（4/4 通过）。
+
 ## 0.4.1
 
 (2026-12-29) **补丁加固版本：修复无 `ctx.credentials` 宿主下 `process.env[GITHUB_TOKEN]` 静默退化匿名的隐蔽缺陷、默认 30s 超时竞态、3 个分页格式化器严格字符预算溢出、raw 二进制早停体积失真、ETag 非 2xx/304 失效与构建/CI/Release 门禁收口**。

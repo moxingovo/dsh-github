@@ -2035,7 +2035,20 @@ describe('packaging, declarations, workflows, and docs drift guards', () => {
     expect(lock.packages?.['']?.version).toBe(pkg.version)
     expect(pkg.description.length).toBeLessThanOrEqual(220)
     expect(pkg.engines?.dsh).toBe('>=0.1.6-0 <0.5.0-0')
+    expect(lock.packages?.['']?.engines?.dsh).toBe(pkg.engines?.dsh)
     expect(pkg.engines?.node).toBe('>=22.0.0')
+    for (const dep of ['@deepseek-ai/dsh-tools', '@deepseek-ai/dsh-system-prompt']) {
+      expect(pkg.peerDependencies?.[dep]).toContain('<0.5.0-0')
+      expect(pkg.peerDependencies?.[dep]).toContain('>=0.4.0-0')
+      expect(pkg.peerDependencies?.[dep]).toContain('>=0.4.1-0')
+      expect(lock.packages?.['']?.peerDependencies?.[dep]).toBe(pkg.peerDependencies?.[dep])
+    }
+    expect(pkg.peerDependencies?.['@deepseek-ai/cordis']).toContain('>=4.3.1-0')
+    expect(pkg.peerDependencies?.['@deepseek-ai/schemastery']).toContain('>=3.21.1-0')
+    expect(lock.packages?.['']?.peerDependencies?.['@deepseek-ai/cordis']).toBe(pkg.peerDependencies?.['@deepseek-ai/cordis'])
+    expect(lock.packages?.['']?.peerDependencies?.['@deepseek-ai/schemastery']).toBe(pkg.peerDependencies?.['@deepseek-ai/schemastery'])
+    expect(readmeEn).toContain('0.4.1-alpha.1')
+    expect(readmeZh).toContain('0.4.1-alpha.1')
     const prepublishOnly = pkg.scripts.prepublishOnly ?? ''
     expect(pkg.scripts.build ?? '').toContain("rmSync('lib'")
     expect(prepublishOnly).toContain('npm run typecheck')
